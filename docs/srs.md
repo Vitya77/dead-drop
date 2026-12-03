@@ -31,7 +31,7 @@ Software Requirements Specification
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 0.1 | 2026-10-20 | Dead Drop Team | Initial course MVP requirements, architecture, and planned verification baseline. |
-| 0.2 | 2026-12-03 | Dead Drop Team | Allocate public demo to Vercel, Supabase and OCI; retain local Compose and all requirement IDs; document free-tier and independent-monitoring limitations. |
+| 0.2 | 2026-12-03 | Dead Drop Team | Allocate public demo to Vercel, Supabase and OCI; retain local Compose and all requirement IDs; document free-tier limits. Add the Monitoring & Alerting design and pending D-01 closure path; runtime evidence remains uncollected. |
 
 ## 1. Introduction
 
@@ -181,7 +181,7 @@ Supabase hosts the authoritative PostgreSQL database outside the backend VM. It 
 
 The public demo uses Vercel Hobby, Supabase Free and an OCI Always Free ARM VM running Caddy, Django, Redis, worker and Beat in Docker Compose. Brevo provides real email; encrypted backups and protected recovery evidence use private OCI Object Storage. Local development retains the full Compose stack including Next.js, PostgreSQL and private Mailpit. The [Deployment Model](deployment.md) defines resources, network/port boundaries, budgets, secrets, release/rollback and recovery. Provider-managed infrastructure does not remove team responsibility for permissions, TLS validation, off-host backups and monitoring.
 
-The free demo has accepted gap D-01: independent once-per-minute authenticated availability sampling is deferred. REQ-AVAIL-001 and its acceptance criteria remain unchanged and unverified. Supabase pause, OCI reclamation/capacity, SMTP sender restrictions and cross-provider outages are explicit deployment limits, not an SLA or evidence that quality targets have been met.
+The free demo has open gap D-01: independent once-per-minute authenticated availability sampling is planned through Grafana Cloud Free, but remains unimplemented/unverified. The [Monitoring & Alerting Model](monitoring-alerting-model.md) defines 15 operational metrics, 10 alert families, 5 mitigation runbooks and D-01's closure evidence: independent read/background sampling, missing-data/privacy checks, daily availability archives and a full calendar-month observation. The proposed read-only operational health interface is not part of the current OpenAPI. REQ-AVAIL-001 and all requirement acceptance criteria remain unchanged and unverified. Supabase pause, OCI reclamation/capacity, SMTP sender restrictions and cross-provider outages are explicit deployment limits, not an SLA or evidence that quality targets have been met.
 
 ### 4.3 Authentication and browser trust boundary
 

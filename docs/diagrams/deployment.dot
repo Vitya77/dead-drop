@@ -1,9 +1,10 @@
 digraph Deployment {
-  graph [rankdir=TB, compound=true, bgcolor="white", pad="0.4", nodesep="0.5", ranksep="0.65", fontname="Helvetica", fontsize=24, label="Dead Drop | Public demo deployment\nPlanned infrastructure - 2026-12-03", labelloc=t];
+  graph [rankdir=TB, compound=true, bgcolor="white", pad="0.4", nodesep="0.5", ranksep="0.65", fontname="Helvetica", fontsize=24, label="Dead Drop | Public demo deployment\nPlanned infrastructure - 2026-12-03", labelloc=t, labeljust=l];
   node [shape=box, style="rounded,filled", fillcolor="#F1F5F9", color="#94A3B8", fontname="Helvetica", fontsize=12, margin="0.20,0.14"];
   edge [fontname="Helvetica", fontsize=10, color="#334155", arrowsize=0.7];
   browser [label="Browser\nOwner / recipient / approver / administrator", fillcolor="#DBEAFE"];
   git [label="R8  GitHub + operator workstation\nVersioned source / restricted SSH\nRestore keys held separately", fillcolor="#FEF3C7"];
+  synthetics [label="R9  Grafana Cloud Free | public probe\nIndependent API + progress check / email alerts\nEvery 60 s | 14-day raw history\nPlanned; D-01 remains open", fillcolor="#EDE9FE"];
   dns [label="R2  DuckDNS\nFree backend DNS name\nResolves to VM public IPv4", fillcolor="#E0F2FE"];
   subgraph cluster_vercel {
     label="Vercel Hobby | managed platform"; fontsize=14; color="#60A5FA"; style="rounded"; fontname="Helvetica-Bold";
@@ -35,8 +36,8 @@ digraph Deployment {
         proxy -> disk [style=dashed, label="certificate state", arrowhead=none, constraint=false];
       }
     }
-    storage [label="R6  Private Object Storage\nEncrypted daily exports | expiry 30 d\nSeparate protected recovery evidence\nIndependent coverage checkpoint", shape=folder, fillcolor="#FEF3C7"];
-    monitoring [label="R7  Monitoring / Logging\nMetrics / sanitized logs / operator alarms\nNo independent synthetic monitor", fillcolor="#FEF3C7"];
+    storage [label="R6  Private Object Storage\nEncrypted daily exports | expiry 30 d\nSeparate protected recovery evidence\nIndependent coverage checkpoint\nSeparate daily availability aggregates", shape=folder, fillcolor="#FEF3C7"];
+    monitoring [label="R7  Monitoring / Logging / Notifications\nMetrics / sanitized logs / absence alarms\nOperator email independent of Brevo", fillcolor="#FEF3C7"];
     jobs -> storage [style=dashed, label="HTTPS 443\nbackup / restore / evidence", dir=both];
     jobs -> monitoring [style=dashed, label="HTTPS 443\nmetrics / logs"];
   }
@@ -45,13 +46,16 @@ digraph Deployment {
     db [label="R4  Managed PostgreSQL\nSession pooler + verified TLS 5432\nAuthoritative state / durable pending work\nData API disabled; no browser access", shape=cylinder, fillcolor="#DCFCE7"];
   }
   smtp [label="R5  Brevo SMTP Free\nReal credential mail / generic notices\nSTARTTLS 587 | no capsule text", fillcolor="#E0F2FE"];
-  legend [shape=plain, label=<<TABLE BORDER="0" CELLBORDER="0" CELLPADDING="5"><TR><TD COLSPAN="2"><B>Resource and connection legend</B></TD></TR><TR><TD ALIGN="LEFT">Rounded box: managed service / process</TD><TD ALIGN="LEFT">Component: container; cylinder: database</TD></TR><TR><TD ALIGN="LEFT">Nested boxes: provider / network / VM</TD><TD ALIGN="LEFT">Folder: object storage; 3D box: persistent disk</TD></TR><TR><TD ALIGN="LEFT">Solid: application traffic</TD><TD ALIGN="LEFT">Dashed: operations / DNS / telemetry</TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT">Cross-provider links use the public Internet with TLS. No private peering or HA.</TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT">Demo gap D-01: independent 1-minute availability sampling deferred.</TD></TR></TABLE>>];
-  browser -> edgeproxy [label="HTTPS 443"];
-  edgeproxy -> proxy [label="/api/v1/*\nHTTPS 443"];
-  dns -> proxy [style=dashed, label="DNS resolution only", arrowhead=none];
-  api -> db [label="TLS 5432\nreads / atomic commands", dir=both];
-  worker -> db [label="TLS 5432\nevaluate / commit", dir=both];
-  jobs -> db [style=dashed, label="TLS 5432\nexport / gated restore", dir=both];
+  legend [shape=plain, label=<<TABLE BORDER="0" CELLBORDER="0" CELLPADDING="5"><TR><TD COLSPAN="2"><B>Resource and connection legend</B></TD></TR><TR><TD ALIGN="LEFT">Rounded box: managed service / process</TD><TD ALIGN="LEFT">Component: container; cylinder: database</TD></TR><TR><TD ALIGN="LEFT">Nested boxes: provider / network / VM</TD><TD ALIGN="LEFT">Folder: object storage; 3D box: persistent disk</TD></TR><TR><TD ALIGN="LEFT">Solid: application traffic</TD><TD ALIGN="LEFT">Dashed: operations / DNS / telemetry</TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT">Cross-provider links use the public Internet with TLS. No private peering or HA.</TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT">D-01 open: R9 probe, daily archives and full-month evidence still require implementation.</TD></TR></TABLE>>];
+  browser -> edgeproxy [label="HTTPS 443", lhead=cluster_vercel];
+  synthetics -> edgeproxy [style=dashed, label="HTTPS 443\nauthenticated read + scoped ops health", lhead=cluster_vercel];
+  jobs -> synthetics [style=dashed, label="HTTPS 443\ndaily aggregate read", constraint=false];
+  {rank=same; browser; git; dns; synthetics;}
+  edgeproxy -> proxy [label="/api/v1/*\nHTTPS 443", lhead=cluster_oci];
+  dns -> proxy [style=dashed, label="DNS resolution only", arrowhead=none, lhead=cluster_oci];
+  api -> db [label="TLS 5432\nreads / atomic commands", dir=both, lhead=cluster_supabase];
+  worker -> db [label="TLS 5432\nevaluate / commit", dir=both, lhead=cluster_supabase];
+  jobs -> db [style=dashed, label="TLS 5432\nexport / gated restore", dir=both, lhead=cluster_supabase];
   worker -> smtp [label="STARTTLS 587"];
   worker -> jobs [style=dashed, label="progress / recovery obligations"];
   git -> frontend [style=dashed, label="automatic build from main"];

@@ -7,6 +7,7 @@ Baseline: 2026-12-03. This design covers the text-only course MVP public demo on
 - [RMA workbook](../outputs/dead-drop-resiliency-20261203/dead-drop-rma.xlsx): populated copy of the supplied RMA-Workbook.xlsx v4.1 template.
 - [CID image](assets/resiliency-cid.png) and [Graphviz rendering source](diagrams/resiliency-cid.dot). The Mermaid below models the same nodes, routes and IDs. Rebuild the PNG with `rtk proxy dot -Tpng -Gdpi=150 docs/diagrams/resiliency-cid.dot -o docs/assets/resiliency-cid.png`.
 - Source baseline: [SRS](srs.md), [architecture](architecture.md), [concurrency patterns](concurrency.md), [data and recovery model](data-model.md), [Deployment Model](deployment.md), and [API errors](error-handling.md). Template examples are not requirements for Dead Drop.
+- The [Monitoring & Alerting Model](monitoring-alerting-model.md) defines operational signals, thresholds, independent R9 sampling and response runbooks. It adds no scored interaction or runtime evidence to this RMA.
 
 ## 2. Component Interaction Diagram
 
@@ -68,7 +69,7 @@ The workbook retains the supplied Effects, Portion Affected, Detection, Resoluti
 
 - **Effects** describes remaining user-visible impairment after the planned response. A prevented stale-state release can have low residual impact without proving the prevention works; its unmitigated confidentiality consequence remains stated. Backup protection gaps include conditional data loss on a later host failure so latent risk is not scored as harmless.
 - **Portion Affected** uses all service users as the denominator. Fewer than 2% assumes an isolated request/task/recipient; 2-50% assumes a cohort awaiting background/email work; more than 50% assumes a shared core dependency or broad restore gate. There is no measured usage distribution. A wider actual cohort requires rerating.
-- **Detection** runs from the observable fault or configured alert threshold to detection. Numeric detection bands are target assumptions conditional on full planned monitoring. Demo gap D-01 defers independent one-minute authenticated sampling; current in-host/provider checks cannot bound detection of host/Vercel/DNS loss. These bands are not measured demo performance. For F8.1, the clock starts at the backup-age threshold; it does not promise detection of every failed backup job within five minutes. For F8.2, 5-15 minutes starts when a restore drill attempts the snapshot, and does not bound dormant corruption before that drill. Drill cadence is not established by this model.
+- **Detection** runs from the observable fault or configured alert threshold to detection. Numeric detection bands are target assumptions conditional on full planned monitoring. Demo gap D-01 remains open: independent one-minute authenticated sampling has an R9 design but is not implemented/verified; current in-host/provider checks cannot bound detection of host/Vercel/DNS loss. These bands are not measured demo performance. For F8.1, the clock starts at the backup-age threshold; it does not promise detection of every failed backup job within five minutes. For F8.2, 5-15 minutes starts when a restore drill attempts the snapshot, and does not bound dormant corruption before that drill. The monitoring model now schedules an initial restore drill, every 30 days while operated, and after backup format/key/schema changes; that planned cadence does not eliminate dormant corruption risk.
 - **Resolution** is the assumed time after detection to restore the affected workflow safely. It includes reconnecting/restarting components, reconciliation and any required next email retry slot. The template's “More than 45 min” band has no upper bound; it cannot demonstrate the 24-hour RTO.
 - **Likelihood** is an ordinal annual frequency estimate for the initiating scenario in this deployment: 1 = less than once a year; 2 = multiple times a year; 3 = more than once a month. It is not measured probability and does not estimate the chance that a safeguard is defective.
 
@@ -104,13 +105,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 **Residual effect:** Interactive reads and commands are unavailable. Background release may continue if the host and workers remain healthy.
 
-**Detection:** Inspect provider/routing errors and test frontend HTTPS. Independent synthetic reads are deferred under D-01; current host checks cannot bound external-outage detection.
+**Detection:** Inspect provider/routing errors and test frontend HTTPS. Independent R9 synthetic reads and missing-result alerts are planned under the monitoring model; D-01 stays open until their acceptance evidence exists. Current host checks cannot bound external-outage detection.
 
 **Resolution:** Repair DNS, certificate or proxy configuration, then verify an authenticated read and a committed command before closing the incident.
 
 **Ratings:** Effects: Major impairment of core functionality or data loss (7); Portion Affected: More than 50% (3); Detection: Less than 5 min (0.5); Resolution: Between 5 min and 45 min (1); Likelihood: Multiple times a year (2). **IMPACT 31.5; RISK 63; category 3.**
 
-**Assumptions:** Assume a shared endpoint outage affects over half of users and severely impairs core access. The below-five-minute estimate requires deferred independent sampling; repair is assumed to take 5-45 minutes. Likelihood is an unmeasured frequency assumption.
+**Assumptions:** Assume a shared endpoint outage affects over half of users and severely impairs core access. The below-five-minute estimate requires the planned independent sampling to be implemented and verified; repair is assumed to take 5-45 minutes. Likelihood is an unmeasured frequency assumption.
 
 **Planned test:** Break proxy routing or use an invalid test certificate. Assert that the client reports failure, makes no success claim, and never falls back to insecure HTTP.
 
@@ -591,6 +592,8 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-REL-001](srs.md#req-rel-001-backup-and-service-recovery), [REQ-FUNC-014](srs.md#req-func-014-delete-an-owned-capsule), [REQ-FUNC-023](srs.md#req-func-023-manage-invitation-dismissal-and-access-removal), [REQ-FUNC-028](srs.md#req-func-028-delete-an-account).
 
 ## 6. Validation and future fault-injection work
+
+The Monitoring & Alerting revision adds threshold/runbook references and a planned D-01 closure path without changing I1-I8, F1.1-F8.3, ratings or the RMA workbook. Earlier workbook/CID validation records below apply to their recorded artifacts; they do not validate the new monitoring implementation or close D-01.
 
 The initial single-host artifact review on 2026-12-03 confirmed eight matching interaction IDs, exactly three distinct failures per interaction, 24 complete workbook rows, six dropdown ranges and unchanged weighting values and styles. All 72 impact, risk and category results matched an independent calculation, including after recalculation of a disposable copy in LibreOffice. Input-change, missing-input and valid-zero checks passed in the authoring engine, and starting ratings were restored. All 100 local links/anchors checked across this document and the README resolved. The PNG, all narrative/rating rows and the three worksheets were visually reviewed. The inherited Cambria/Calibri theme was retained; authored worksheet cells use Calibri. These checks validate the model artifacts only.
 
