@@ -5,7 +5,7 @@ digraph Context {
   people [label="Browser participants\nOwner / Recipient / Approver"];
   admin [label="Administrator\nOperational dashboard"];
   system [label="Dead Drop\nResponsive web application\n+ release processing", fillcolor="#DBEAFE", color="#2563EB"];
-  smtp [label="SMTP service\nLocal email sink in demos"];
+  smtp [label="SMTP service\nBrevo; Mailpit only locally"];
   backup [label="Off-host encrypted backups\n+ protected recovery records"];
   people -> system [label="HTTPS\nrole-based actions"];
   admin -> system [label="HTTPS\nmetadata / suspension / retries"];

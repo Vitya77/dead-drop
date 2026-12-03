@@ -6,7 +6,7 @@
 
 The baseline is the [SRS](srs.md), [architecture](architecture.md), [data model and recovery policy](data-model.md), [concurrency design](concurrency.md), and [OpenAPI contract](api/openapi.yaml). The [resiliency model](resiliency.md) covers operational failures; this document considers how attackers can cause or exploit failures and misuse valid workflows. Its risk scores are separate from the RMA workbook and must not be combined with them.
 
-The system is a Next.js browser UI and Django REST Framework API, with PostgreSQL, Celery workers, one Celery Beat scheduler, Redis, and a reverse proxy on one Docker Compose host. SMTP and encrypted off-host recovery storage cross external trust boundaries. Next.js serves the UI; browser API requests go through the proxy directly to Django. There is no additional BFF or client-side release authority.
+The [Deployment Model](deployment.md) allocates Next.js/HTTPS routing to Vercel, PostgreSQL to Supabase, and Caddy/Django/Redis/Celery worker/one Beat to one OCI Docker Compose backend VM. Vercel rewrites browser `/api/v1` requests over HTTPS to Caddy and private Django. Brevo SMTP and private OCI recovery storage cross external boundaries. The browser retains one origin; there is no business BFF or client-side release authority. Local development alone runs the full stack with Mailpit on one host.
 
 ### 1.1 Objectives and limits
 
@@ -43,13 +43,13 @@ The initial model assumes a public Internet deployment, ordinary personal accoun
 | ID | Boundary | Required enforcement |
 | --- | --- | --- |
 | TB1 | Untrusted browser/Internet → public HTTPS proxy | TLS, allowed origin/host, request limits; never trust browser roles, clocks or hidden UI controls. |
-| TB2 | Proxy/UI-serving tier → private API/service tier | Route only intended public endpoints; Django authenticates and authorizes. UI serving does not grant database or broker authority. |
-| TB3 | API/workers/scheduler → state and task services | Restrict credentials and network reachability. PostgreSQL owns permissions and state; Redis payloads are untrusted work requests, never release proof. |
+| TB2 | Vercel routing → public Caddy ingress → private Django tier | Verify cross-provider HTTPS, fixed frontend Origin, allowed hosts and sanitized proxy headers; do not cache private responses. Django authenticates and authorizes even through direct backend access. UI serving has no database/broker authority. |
+| TB3 | OCI backend → Supabase PostgreSQL; backend → private Redis | Verified PostgreSQL TLS/session pooler, restricted roles and disabled Supabase Data API. Redis stays inside Docker. PostgreSQL owns state; queued payloads never prove release eligibility. |
 | TB4 | Application host → SMTP/mailbox | Encrypted deployed SMTP; generic capsule notices and authenticated-view links. Verification/reset email credentials are a separate sensitive class. |
 | TB5 | Application host → independent recovery storage | Encrypted snapshots, separately restricted keys/evidence access, bounded retention and verified reconciliation coverage. |
 | TB6 | Human operator → dashboard or infrastructure | Dashboard authorization differs from root/database/backup access; restrict and audit each privilege separately. |
 
-All internal containers share one host compromise boundary. The diagrams show logical access boundaries, not independent security domains capable of containing root. Arrows are numbered logical data exchanges, not new endpoints or an assertion that all operations already have API definitions. Datastores are cylinders; other internal nodes are processes; external nodes represent people or services.
+Only backend containers share the OCI VM compromise boundary. Vercel, Supabase and Brevo are separate provider trust domains with privileged operator access; the chosen Supabase Frankfurt project may share underlying cloud infrastructure with other managed providers, so provider failures are not necessarily independent; database and recovery traffic cross provider/service boundaries. Separate OCI buckets are off-host but still share OCI account/region exposure. The diagrams show logical access boundaries, not independent security domains capable of containing root. Arrows are numbered logical data exchanges, not new endpoints or an assertion that all operations already have API definitions. Datastores are cylinders; other internal nodes are processes; external nodes represent people or services.
 
 ## 2. Flow threat models
 
@@ -59,21 +59,27 @@ All internal containers share one host compromise boundary. The diagrams show lo
 flowchart TB
     user["User browser / mailbox reader<br/>Untrusted client"]
     smtp["SMTP / user mailbox<br/>External credential delivery"]
-    subgraph H1["Shared Docker Compose host compromise boundary"]
-        proxy1["HTTPS proxy<br/>TB1: public ingress"]
+    subgraph V1["Vercel managed UI / routing boundary"]
+        proxy1["Vercel HTTPS edge<br/>TB1: public browser ingress"]
         ui1["Next.js<br/>UI serving only"]
+    end
+    subgraph H1["OCI backend VM compromise boundary"]
+        ingress1["Caddy HTTPS ingress<br/>TB2: cross-provider transport"]
         subgraph S1["TB2: private application services"]
             api1["Django identity API<br/>Credential, origin and session checks"]
             worker1["Celery mail worker"]
         end
-        subgraph D1["TB3: restricted state and broker access"]
-            db1[("PostgreSQL<br/>Accounts, token hashes, sessions, pending mail")]
+        subgraph D1["TB3: private broker access"]
             redis1[("Redis<br/>Task identifiers")]
         end
     end
+    subgraph P1["Supabase managed database boundary"]
+            db1[("Supabase PostgreSQL<br/>Accounts, token hashes, sessions, pending mail")]
+    end
     user -->|"F1.1 HTTPS credentials, token exchange, refresh cookie and CSRF header"| proxy1
     proxy1 -->|"F1.2 UI assets"| ui1
-    proxy1 -->|"F1.3 Auth requests and Origin"| api1
+    proxy1 -->|"F1.3 Auth requests and Origin"| ingress1
+    ingress1 -->|"Private HTTP; preserve auth and Origin"| api1
     api1 <-->|"F1.4 Verify identity, consume token, rotate or revoke session"| db1
     api1 -->|"F1.5 After-commit mail task identifier"| redis1
     redis1 -->|"F1.6 Repeatable mail task"| worker1
@@ -95,22 +101,28 @@ The returned links convey verification/recovery credentials, **not capsule read 
 flowchart TB
     actor2["Owner / recipient / approver / admin browser<br/>Independent roles; TB6 for admin actions"]
     smtp2["SMTP / mailbox<br/>Generic capsule notices only"]
-    subgraph H2["Shared Docker Compose host compromise boundary"]
-        proxy2["HTTPS proxy<br/>TB1: public ingress"]
+    subgraph V2["Vercel managed UI / routing boundary"]
+        proxy2["Vercel HTTPS edge<br/>TB1: public browser ingress"]
         ui2["Next.js<br/>Escaped text and policy preview"]
+    end
+    subgraph H2["OCI backend VM compromise boundary"]
+        ingress2["Caddy HTTPS ingress<br/>TB2: cross-provider transport"]
         subgraph S2["TB2: private application services"]
             api2["Django API<br/>Identity, object permissions and domain commands"]
             beat2["One Celery Beat<br/>30-second scan requests"]
             worker2["Celery workers<br/>Recheck current eligibility under locks"]
         end
-        subgraph D2["TB3: restricted state and broker access"]
-            db2[("PostgreSQL<br/>Text, grants, activations, approvals, warnings, outbox")]
+        subgraph D2["TB3: private broker access"]
             redis2[("Redis<br/>Identifiers, no message text")]
         end
     end
+    subgraph P2["Supabase managed database boundary"]
+        db2[("Supabase PostgreSQL<br/>Text, grants, activations, approvals, warnings, outbox")]
+    end
     actor2 -->|"F2.1 HTTPS author, activate, approve, check-in or read request"| proxy2
     proxy2 -->|"F2.2 UI assets"| ui2
-    proxy2 -->|"F2.3 Bearer-authenticated commands and queries"| api2
+    proxy2 -->|"F2.3 Bearer-authenticated commands and queries"| ingress2
+    ingress2 -->|"Private HTTP; preserve auth and Origin"| api2
     api2 <-->|"F2.4 Authorized reads and atomic domain transactions"| db2
     api2 -->|"F2.5 After-commit work identifier"| redis2
     beat2 -->|"F2.6 Scan request"| redis2
@@ -134,23 +146,25 @@ Inactivity uses the later of activation and the latest explicit owner check-in. 
 flowchart TB
     user3["Owner / recipient browser<br/>Delete own data or remove own access"]
     operator3["TB6: privileged infrastructure operator"]
-    subgraph H3["Shared Docker Compose host compromise boundary"]
-        proxy3["HTTPS proxy<br/>TB1: public ingress"]
+    subgraph H3["OCI backend VM compromise boundary"]
+        ingress3["Caddy HTTPS ingress<br/>TB2: cross-provider transport"]
         subgraph S3["TB2: private application services"]
             api3["Django deletion / removal commands"]
             cleanup3["Worker cleanup<br/>Recheck tombstones and deadlines"]
             restore3["Backup / restore process<br/>Public access and evaluation gate"]
         end
-        subgraph D3["TB3: restricted state access"]
-            db3[("PostgreSQL<br/>Live state, tombstones and recovery obligations")]
-        end
     end
-    subgraph O3["TB5: independently protected off-host recovery storage"]
+    subgraph D3["TB3: Supabase managed database boundary"]
+        db3[("PostgreSQL<br/>Live state, tombstones and recovery obligations")]
+    end
+    subgraph O3["TB5: private OCI recovery storage / separate permissions"]
         backup3[("Encrypted snapshots<br/>30-day expiry from creation")]
         evidence3[("Protected removal and release evidence<br/>Coverage watermark outside restored snapshot")]
     end
+    proxy3["Vercel HTTPS edge<br/>TB1: public ingress"]
     user3 -->|"F3.1 HTTPS authenticated deletion or removal"| proxy3
-    proxy3 -->|"F3.2 Authorized command"| api3
+    proxy3 -->|"HTTPS API rewrite"| ingress3
+    ingress3 -->|"F3.2 Authorized command"| api3
     api3 <-->|"F3.3 Lock, revoke access, suppress work, record obligation"| db3
     cleanup3 <-->|"F3.4 Purge primary personal data within 30 days"| db3
     db3 -->|"F3.5 Publish minimal removal and release evidence; reconcile coverage"| evidence3
@@ -205,13 +219,13 @@ STRIDE: **S** Spoofing, **T** Tampering, **R** Repudiation, **I** Information Di
 | T11 | F1/F2; TB1; F1.1, F2.1 | S, T, D | A hostile site submits login or cookie-authenticated refresh/logout requests, swaps the victim's session, or frames a confirmation to induce a valid action. | 2 × 2 = **4 Medium**; browser interaction is needed; pure CSRF cannot supply the in-memory bearer token, but session disruption and misleading actions remain. | 1 × 2 = **2 Low** | M11 / V11 |
 | T12 | F2; TB3/6; F2.8 | T | An attacker with time-service/host influence advances server time, or exploits client-time trust, to satisfy DATE/inactivity before the intended instant. | 1 × 3 = **3 Medium**; authoritative clock manipulation needs a privileged foothold; early release is irreversible. | 1 × 3 = **3 Medium** | M12 / V12 |
 | T13 | F2; TB3; F2.5–8 | S, T, E | A broker-access attacker injects/reorders task IDs or unsafe serialized payloads; workers trust queued eligibility or execute attacker-controlled data. | 1 × 3 = **3 Medium**; requires broker/producer access; unsafe consumption can expose the shared backend. | 1 × 3 = **3 Medium** | M13 / V13 |
-| T14 | F1/F2/F3; TB1/3; F1.1, F2.1, F2.8, F3.4 | D, T | A user floods auth, drafts, mail or evaluation work, exhausting the shared host. Blocking check-in through inactivity and grace can contribute to unwanted release after recovery. | 2 × 3 = **6 High**; sustained saturation is plausible on one host; core denial and conditional wrong release are severe. | 2 × 3 = **6 High** | M14 / V14 |
+| T14 | F1/F2/F3; TB1/3; F1.1, F2.1, F2.8, F3.4 | D, T | A user floods auth, drafts, mail or evaluation work, exhausting the shared host. Blocking check-in through inactivity and grace can contribute to unwanted release after recovery. | 2 × 3 = **6 High**; sustained saturation is plausible on the single backend VM or through managed-service quotas; core denial and conditional wrong release are severe. | 2 × 3 = **6 High** | M14 / V14 |
 | T15 | F2/F3; TB6; F2.3, F3.6 | E, T, I | A malicious/compromised dashboard administrator reads content through broad serializers or overrides release; a root operator reads live plaintext or changes policy directly. | 1 × 3 = **3 Medium**; privileged access is required; dashboard escape or root misuse can disclose all text. | 1 × 3 = **3 Medium** | M15 / V15 |
-| T16 | F1/F2/F3; TB3/5/6; F1.4, F2.8, F3.8 | S, T, I, D, E | Stolen deployment/backup credentials, an exposed internal port or a vulnerable runtime dependency gives an attacker database, keys or host access; snapshots are stolen/decrypted or data destroyed. | 1 × 3 = **3 Medium**; needs an internal/privileged foothold or exploitable deployment; blast radius is the shared host and retained backups. | 1 × 3 = **3 Medium** | M16 / V16 |
+| T16 | F1/F2/F3; TB3/5/6; F1.4, F2.8, F3.8 | S, T, I, D, E | Stolen deployment/backup credentials, an exposed internal port or a vulnerable runtime dependency gives an attacker database, keys or host access; snapshots are stolen/decrypted or data destroyed. | 1 × 3 = **3 Medium**; needs an internal/privileged foothold or exploitable deployment; blast radius includes the backend VM, remotely accessible database and retained backups. | 1 × 3 = **3 Medium** | M16 / V16 |
 | T17 | F3; TB5/6; F3.5, F3.9 | T, R, E | A recovery-storage writer removes/rolls back a deletion marker, release record or coverage watermark; restore falsely appears safe. | 1 × 3 = **3 Medium**; protected-store write access is required; snapshot-independent evidence can no longer prevent resurrection. | 1 × 3 = **3 Medium** | M17 / V17 |
 | T18 | F1/F2/F3; TB3/6; F1.4, F2.4, F2.8, F3.3 | R, T | A privileged actor edits/purges audit or injects false log lines to hide unauthorized session/security actions, administration, approvals or deletion. | 1 × 2 = **2 Low**; requires evidence access; investigation is impaired. Content/state tampering is additionally scored under T15–T17. | 1 × 2 = **2 Low** | M18 / V18 |
 | T19 | F1/F2/F3; TB2–3; F1.4, F2.4, F3.10 | S, I, E | A user exploits inconsistent canonical emails or re-registers a deleted email to inherit an erased recipient/approver role. An owner mistypes a genuinely controlled address. | 2 × 3 = **6 High**; registration and address variations are accessible; wrong identity binding discloses text or supplies an approval. | 1 × 3 = **3 Medium** | M19 / V19 |
-| T20 | F1/F2; TB1/4; F1.1, F1.8, F2.1, F2.9 | S, T, I | A network attacker intercepts credential/content traffic through HTTP, invalid TLS validation or plaintext deployed SMTP, or poisons an application link's host. | 1 × 3 = **3 Medium**; needs network influence or transport misconfiguration; stolen credentials permit disclosure. | 1 × 3 = **3 Medium** | M20 / V20 |
+| T20 | F1/F2; TB1/3/4; F1.1, F1.4, F1.8, F2.1, F2.4, F2.9 | S, T, I | A network attacker intercepts credential/content traffic through HTTP, invalid cross-provider TLS validation (including Supabase), plaintext deployed SMTP, or poisons an application link's host. | 1 × 3 = **3 Medium**; needs network influence or transport misconfiguration; stolen credentials permit disclosure. | 1 × 3 = **3 Medium** | M20 / V20 |
 
 Likelihood is coarse: T12/T13/T15–T18/T20 need stronger prerequisites than a public login attempt. This does not make a root or recovery-store compromise harmless. T06/T07 use likelihood 2 for the domain-specific write/assignment sequence; T01 uses 3 because merely replaying an exposed read identifier needs no lifecycle preparation. Low confidence or changed exposure requires rerating, not treating these estimates as frequencies.
 
@@ -302,25 +316,25 @@ These are actionable work even when their score falls outside the first ten. All
 | M11 / T11 | **B:** CSRF token + exact allowed Origin on refresh/logout and every cookie-authenticated mutation; cross-origin login denied. SameSite is additional protection, not a replacement ([OWASP CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)). **A:** restrict CORS to the actual origin, deny framing with CSP `frame-ancestors`, and document the CSRF bootstrap in G1. | Count rejected CSRF/origin attempts; reject without rotating/revoking/changing another session. | Backend + frontend / implementation; operations / pre-deployment headers. V11; valid in-origin script actions require M05. |
 | M12 / T12 | **B:** only server UTC; committed warning followed by seven elapsed days; monitor time synchronization. **A:** stop automatic evaluation when the configured time-sync monitor reports unsynchronized/unhealthy time or a clock step; require operator verification before resuming. | Alert on monitor failure/clock change; investigate and revalidate due work, never fabricate earlier warning timestamps. This detects known faults, not every gradual or malicious skew. | Backend + operations / implementation and pre-deployment time-fault exercise. V12; a compromised host/time source can still cause early decisions. |
 | M13 / T13 | **B:** private broker, identifier-only tasks, database recheck and idempotent handlers. **A:** accept only the chosen safe JSON task serializer, allowlist task types and validate ID/schema; no pickle/unsafe deserialization ([Celery security guidance](https://docs.celeryq.dev/en/stable/userguide/security.html)). Restrict producer/consumer credentials and unneeded broker ports. | Count rejected tasks and anomalous enqueue volume; isolate compromised broker credentials, then recover work from PostgreSQL. | Backend / implementation; operations / pre-deployment broker isolation. V13; JSON alone cannot stop a legitimate producer flooding tasks or a compromised worker. |
-| M14 / T14 | **B:** request-size/rate limits, bounded worker batches/SMTP retries, durable recovery scans, no fail-open. **A:** apply total request/body/time/concurrency limits to incomplete drafts as well as activation; cap expensive auth/mail work so it cannot consume all interactive capacity. Verify owner check-in remains usable under the reference abuse load. Select numeric operational limits in G3. | Monitor authenticated read/check-in latency, saturation, 429s, pending-work age and scan progress. Restrict abusive sources/work, recover backlog from PostgreSQL; clearly report uncommitted check-ins. | Backend + operations / implementation and pre-deployment load exercise. V14; one-host sustained DoS remains High and can prevent check-in through grace. No automatic grace extension or synthetic check-in is added. |
+| M14 / T14 | **B:** request-size/rate limits, bounded worker batches/SMTP retries, durable recovery scans, no fail-open. **A:** apply total request/body/time/concurrency limits to incomplete drafts as well as activation; cap expensive auth/mail work so it cannot consume all interactive capacity. Verify owner check-in remains usable under the reference abuse load. Select numeric operational limits in G3. | Monitor authenticated read/check-in latency, saturation, 429s, pending-work age and scan progress. Restrict abusive sources/work, recover backlog from PostgreSQL; clearly report uncommitted check-ins. | Backend + operations / implementation and pre-deployment load exercise. V14; single-backend-VM sustained DoS remains High and can prevent check-in through grace. No automatic grace extension or synthetic check-in is added. |
 | M15 / T15 | **B:** dashboard exposes only operational metadata; no message access or release override without independent participant grants; audited suspension/restoration/retry. **A:** named operator accounts, least-privilege dashboard/database/host access and restricted infrastructure login; separate application-admin credentials from host/backup credentials. | Review privileged changes; revoke compromised operator sessions/credentials and preserve independent evidence. | Backend / implementation; operations / pre-deployment privilege review. V15; root remains able to read/change live state. This confidentiality limit is retained, not claimed solved by audit. |
-| M16 / T16 | **B:** encrypted volumes and all backup copies; separately controlled keys; secrets outside images/repo; no deployed default credentials. **A:** expose only proxy ingress, keep Mailpit private/demo-only, use non-root containers without Docker socket or unnecessary mounts/capabilities, scope DB/broker/backup credentials, pin and review runtime dependencies/images and patch known exploitable issues before deployment. | Inspect port/secret/key access and dependency reports; alert on unexpected privileged storage access. Isolate compromised host, rotate affected keys/credentials/sessions and recover only from trusted artifacts/evidence. | Operations + backend / pre-deployment and maintenance. V16; encryption does not protect a stolen snapshot plus its key, or live root access. |
+| M16 / T16 | **B:** encrypted volumes and all backup copies; separately controlled keys; secrets outside images/repo; no deployed default credentials. **A:** expose only proxy ingress, keep Mailpit local-only; disable Supabase Data API and restrict database roles, use non-root containers without Docker socket or unnecessary mounts/capabilities, scope DB/broker/backup credentials, pin and review runtime dependencies/images and patch known exploitable issues before deployment. | Inspect port/secret/key access and dependency reports; alert on unexpected privileged storage access. Isolate compromised host, rotate affected keys/credentials/sessions and recover only from trusted artifacts/evidence. | Operations + backend / pre-deployment and maintenance. V16; encryption does not protect a stolen snapshot plus its key, or live root access. |
 | M17 / T17 | **B:** independent protected recovery records and watermark, fail closed if coverage cannot be established. **A:** separate record publication, restore-read and retention-delete permissions; use append-only/versioned evidence storage with restricted deletion and an independently checked coverage checkpoint. A checkpoint restored alongside the attacked data is insufficient. Verify rollback/missing-record detection, not just file integrity. | Compare independent checkpoint and record coverage at restore; alert on denied deletes, unexpected versions or gaps; keep access/evaluation closed. | Backend + operations / implementation and pre-deployment tamper drill. V17; a fully privileged attacker controlling evidence and its independent check can defeat it. |
 | M18 / T18 | **B:** metadata-only correlated audit with 90-day expiry. **A:** prevent ordinary application/dashboard actors rewriting audit history; separate expiry/delete authority and sanitize structured log fields. Export privileged/security audit to a restricted off-host sink within the same retention limit. Audit is never release/removal authority. | Detect write/delete denials and unexpected evidence gaps; preserve restricted copies for investigation under existing retention. | Backend + operations / implementation and pre-deployment inspection. V18; audit cannot prove all actions of root controlling both producer and sink. |
 | M19 / T19 | **B:** one email canonicalization policy: trim + case-insensitive identity matching; do not infer provider aliases. Require verified email and current grants, preserve removed opaque role tombstones, and require an explicit new grant UUID for re-invitation before release. **B:** review recipient emails and ALL/ANY summary before activation. | Test canonical collisions/deleted-address re-registration; investigate unexpected grant changes with opaque references. Deny old roles until an explicit authorized new grant exists. | Backend + frontend / implementation. V19; ownership of a mistyped/recycled mailbox or dishonest approvers remains outside identity proof. |
-| M20 / T20 | **B:** HTTPS public deployment, no credential acceptance over HTTP, certificate validation and encrypted deployed SMTP. **A:** configure allowed hosts/trusted proxy headers and a fixed public link origin; enable HSTS after HTTPS validation. Demo plaintext SMTP remains isolated and never carries real user secrets. | Monitor TLS/certificate failures and reject invalid upstream certificates; repair transport without insecure fallback. Rotate credentials if exposed. | Operations + backend / pre-deployment transport inspection. V20; a compromised endpoint or mailbox is not protected by transport encryption. |
+| M20 / T20 | **B:** HTTPS public deployment, no credential acceptance over HTTP, certificate validation and encrypted deployed SMTP. **A:** configure allowed hosts/trusted proxy headers and a fixed public link origin; enable HSTS after HTTPS validation. Local Mailpit plaintext SMTP remains isolated and never carries real user secrets. | Monitor TLS/certificate failures and reject invalid upstream certificates; repair transport without insecure fallback. Rotate credentials if exposed. | Operations + backend / pre-deployment transport inspection. V20; a compromised endpoint or mailbox is not protected by transport encryption. |
 
 ### 4.3 Release gates and unresolved design details
 
-Implementation stage means before the corresponding feature is treated as complete. Pre-deployment means before using real messages/accounts on a public host. All applicable B obligations and A recommendations above must have evidence, or a documented deviation with an accountable team decision; this document does not assert that residual risks have already been accepted.
+Implementation stage means before the corresponding feature is treated as complete. Pre-deployment means before using real messages/accounts on a public host. All applicable B obligations and A recommendations above must have evidence, or a documented deviation with an accountable team decision; this document does not assert that residual risks have already been accepted. Deployment gap D-01 accepts deferred independent availability sampling only for the synthetic course demo; it does not waive content, authorization, TLS or recovery safeguards. Real mailboxes still require credential-email protection.
 
 | Gap | Finding and required next design action | Owner / closure evidence |
 | --- | --- | --- |
 | G1 — Incomplete identity API detail | OpenAPI defines requesting password reset but not consuming the reset credential to change the password. The replacement-verification-email operation and CSRF token bootstrap are also not defined. Specify these contracts and token/Origin/error behavior before F1 implementation; preserve SRS revocation/TTL/anti-enumeration rules. | Backend + frontend; reviewed contract and V02/V11 fixtures. No endpoints are invented or edited by this document. |
 | G2 — Credential-email handoff | Hashed one-time-token storage and identifier-only Redis tasks do not by themselves explain how a retryable mail worker obtains the credential link. Define a protected, short-lived delivery handoff and its purge/redaction rules; never repurpose generic notification/audit fields as a plaintext credential archive. | Backend + operations; design showing secret lifetime, permitted readers, retry behavior and deletion, then V02/V09 inspection. |
-| G3 — Concrete deployment controls | Host/vendor, TLS/key provisioning, numeric edge/global/draft limits, time-monitor configuration, evidence store/checkpoint permissions and log-sink setup are not selected by the baseline. Record the actual configuration and exercise it on the chosen host. Keep the single-host availability limit and existing retention targets. | Operations + backend; configuration inventory and V12–V18/V20 evidence. This model does not fabricate deployed controls or measured capacity. |
+| G3 — Concrete deployment controls | [Deployment Model](deployment.md) selects Vercel/Supabase/OCI/Brevo, Caddy TLS, secret/key separation, recovery buckets and logging. Actual numeric edge/global/draft limits, time-fault configuration, IAM/checkpoint enforcement and deployed headers still need implementation and inspection. Preserve existing retention and the single-backend-VM limit. Independent availability sampling remains deferred under D-01. | Operations + backend; configuration inventory and V12–V18/V20 evidence. Service selection closes placement decisions, not deployed-control verification. |
 
-T03 and T14 remain projected **High**: no MFA and one-host availability leave material limits. Medium residual risks with impact 3 still require the listed controls. A release review must explicitly acknowledge mailbox trust, privileged plaintext access, human-approval trust, DoS/check-in exposure, backup remanence and possible RPO data loss. If those limits are unacceptable, reopen product/architecture decisions rather than silently adding E2EE, MFA, failover or grace changes here.
+T03 and T14 remain projected **High**: no application MFA and one-backend-VM availability leave material limits. Medium residual risks with impact 3 still require the listed controls. A release review must explicitly acknowledge mailbox trust, privileged plaintext access, human-approval trust, DoS/check-in exposure, backup remanence and possible RPO data loss. If those limits are unacceptable, reopen product/architecture decisions rather than silently adding E2EE, MFA, failover or grace changes here.
 
 ## 5. Validation and acceptance scenarios
 
@@ -363,4 +377,8 @@ T03 and T14 remain projected **High**: no MFA and one-host availability leave ma
 - Local README/model links resolved. Checks confirmed 20 unique threat IDs, 20 response/test mappings, consistent risk arithmetic and top-ten ranking, sequential exchange IDs, existing SRS requirement/scenario references and consistent Markdown tables/fences.
 - These are documentation checks only. V01–V20 and the proposed deployment controls remain Planned / Not verified.
 
-No application code, API/schema changes, PDF export or penetration test is delivered by this document. Its principal remaining risks are privileged plaintext access, mailbox/password compromise and single-host DoS; controls and projected reductions require implementation and evidence.
+No application code, API/schema changes, PDF export or penetration test is delivered by this document. Its principal remaining risks are privileged plaintext access, mailbox/password compromise and single-backend-VM DoS; controls and projected reductions require implementation and evidence.
+
+### Deployment-baseline review: 2026-12-03
+
+Provider trust boundaries were reviewed for Vercel routing/caches/forwarded headers, Supabase network/TLS/roles and Data API exposure, OCI VM/evidence permissions and Brevo sender/credential-mail handling. Threat IDs and ordinal scores remain unchanged: the new placement still permits the stated consequences, and no measured control improvement justifies lowering them. T16 and T20 now explicitly include the cross-provider database path. Validation remains static documentation review; V01-V20 are not executed.

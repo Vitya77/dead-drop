@@ -2,13 +2,15 @@
 
 Software Requirements Specification
 
-**Version:** 0.1
+**Version:** 0.2
 
 **Prepared by:** Dead Drop Team
 
 **Course:** Object-Oriented Analysis and Software Design
 
 **Preparation date:** 2026-10-20
+
+**Revision date:** 2026-12-03
 
 **Status:** Requirements baseline for a course MVP; implementation and application verification are planned.
 
@@ -29,6 +31,7 @@ Software Requirements Specification
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 0.1 | 2026-10-20 | Dead Drop Team | Initial course MVP requirements, architecture, and planned verification baseline. |
+| 0.2 | 2026-12-03 | Dead Drop Team | Allocate public demo to Vercel, Supabase and OCI; retain local Compose and all requirement IDs; document free-tier and independent-monitoring limitations. |
 
 ## 1. Introduction
 
@@ -166,17 +169,19 @@ Olena checks delivery failures and worker health, investigates metadata, and sus
 
 ![Figure 1. Dead Drop system context](assets/context.png)
 
-All people use a browser and the same public HTTPS origin. SMTP is an external dependency; a local email sink substitutes for it during demonstrations. Backup storage is outside the application host's failure boundary. Context arrows describe responsibilities rather than a public API contract.
+All people use a browser and the same public HTTPS origin. Brevo SMTP is an external dependency for the public demo; Mailpit substitutes only during local development. Backup storage is outside the application host's failure boundary. Context arrows describe responsibilities rather than a public API contract.
 
 ### 4.2 Components and deployment
 
-![Figure 2. Single-host component architecture](assets/components.png)
+![Figure 2. Public demo component architecture](assets/components.png)
 
-The reverse proxy terminates HTTPS and routes UI requests to Next.js and API requests to Django REST Framework. The Next.js client supplies the interface and in-memory access-token handling. Django owns registration, verified identity, capsule policy, participant permissions, check-in, and administrator operations. A modular backend keeps these responsibilities separate while sharing domain rules with Celery workers.
+Vercel hosts the Next.js UI and the common public HTTPS origin. External rewrites forward `/api/v1` to the Caddy HTTPS ingress of one OCI Always Free backend VM. Caddy routes to private Django REST Framework processes. Django owns registration, verified identity, capsule policy, participant permissions, check-in and administrator operations. The API, worker and scheduler use one modular backend image with different commands; Vercel routing adds no business BFF.
 
-PostgreSQL stores accounts, capsule text and state, participant grants, activation-scoped approvals, warning progress, in-app notifications, pending email records, revocable sessions, and metadata-only audit events. These are conceptual responsibilities, not a prescribed physical schema. Redis carries work requests; it is not the sole store of future deadlines or pending delivery. A single Beat process periodically requests evaluation and recovery scans; workers may run concurrently and therefore require transaction-safe domain operations. R3 documents both the single-scheduler constraint and the possibility of overlapping tasks.
+Supabase hosts the authoritative PostgreSQL database outside the backend VM. It stores accounts, capsule text/state, grants, activation-scoped approvals, warnings, notifications, pending email, sessions and metadata-only audit events. API and workers use a verified-TLS session-pooler connection; Supabase Data API/Auth are not application interfaces. Redis carries work identifiers, while PostgreSQL retains durable deadlines and pending work. Exactly one Beat requests evaluation/recovery scans every 30 seconds; concurrent workers use transaction-safe shared rules.
 
-Docker Compose describes the proxy, frontend, API, database, Redis, worker, Beat, and demonstration email sink. The same backend image can serve API, worker, and scheduler processes with different commands. Deployed SMTP credentials and encryption keys are secrets supplied by the environment. TLS, encrypted disks, off-host backups, and host monitoring require deployment configuration beyond simply starting containers.
+The public demo uses Vercel Hobby, Supabase Free and an OCI Always Free ARM VM running Caddy, Django, Redis, worker and Beat in Docker Compose. Brevo provides real email; encrypted backups and protected recovery evidence use private OCI Object Storage. Local development retains the full Compose stack including Next.js, PostgreSQL and private Mailpit. The [Deployment Model](deployment.md) defines resources, network/port boundaries, budgets, secrets, release/rollback and recovery. Provider-managed infrastructure does not remove team responsibility for permissions, TLS validation, off-host backups and monitoring.
+
+The free demo has accepted gap D-01: independent once-per-minute authenticated availability sampling is deferred. REQ-AVAIL-001 and its acceptance criteria remain unchanged and unverified. Supabase pause, OCI reclamation/capacity, SMTP sender restrictions and cross-provider outages are explicit deployment limits, not an SLA or evidence that quality targets have been met.
 
 ### 4.3 Authentication and browser trust boundary
 
@@ -520,7 +525,7 @@ These are acceptance targets, not measured results. All have priority **Must**. 
 
 ### 6.1 Reference measurement conditions
 
-Performance tests use a declared reference host with at least 4 virtual CPU cores and 8 GB RAM, SSD-backed PostgreSQL, and the single-host topology in Chapter 4. The load generator runs separately on the same local network; latency is measured from request submission to complete API response, including proxy and backend time. Record the actual host, configuration, build, dataset, and generator settings with future evidence rather than claiming all hosts perform equally.
+Performance tests use a declared reference host with at least 4 virtual CPU cores and 8 GB RAM, SSD-backed PostgreSQL, and the full local Compose topology described in Chapter 4. The public demo instead uses a 2-OCPU ARM VM and remote managed PostgreSQL; measurements there must identify that different topology and do not establish equivalence to this reference fixture. The load generator runs separately on the same local network; latency is measured from request submission to complete API response, including proxy and backend time. Record the actual host, configuration, build, dataset, and generator settings with future evidence rather than claiming all hosts perform equally.
 
 The synthetic dataset contains 100 verified owners with 2,000 active capsules, representative participant grants, and messages up to the 20,000-character limit. Run 100 concurrent authenticated users, each submitting approximately one ordinary API request per second, for a 10-minute measurement after a two-minute warm-up. Use a 70% dashboard/list, 20% authorized content/status read, and 10% draft-save/check-in mix; keep scheduled evaluation running. Exclude external SMTP completion, account email verification, static asset downloads, backups, and bulk administrative operations from ordinary API latency. Measure each operation category, not just a favorable aggregate. This fixture is a verification default, not an additional product capacity guarantee.
 
@@ -558,7 +563,7 @@ The synthetic dataset contains 100 verified owners with 2,000 active capsules, r
 
 **Priority:** Must. **Statement:** The deployment shall maintain daily encrypted off-host backups and recover service within 24 hours of disruption with no more than 24 hours of application-data loss.
 
-**Rationale:** A single-host failure must have an explicit recovery path.
+**Rationale:** Backend-host loss and destructive database loss must have explicit recovery paths; rebuilding a backend VM does not itself restore or replace the managed database.
 
 **Acceptance criteria:** Backup completion is monitored so the newest usable recovery point is never more than 24 hours old during normal operation. A timed restore drill recovers API, workers, scheduler, and database within 24 hours and measures recovery-point age. Reconcile deletion/access-removal records before exposing restored data. Recorded release transitions must not be replayed as new releases; preserve recovery evidence for these transitions outside the restored snapshot. If a record cannot be reconciled, deny affected content access rather than fabricate state. Content loss inside the declared recovery-point window remains possible and is documented.
 
@@ -699,7 +704,7 @@ The owner controls message content and intended participants until release; reci
 
 ### 7.4 Hardware, deployment, and compliance boundaries
 
-There are no dedicated hardware/device interfaces. Browser devices require network access; the host requires resources consistent with the declared test environment. A single host is an accepted availability limitation, not an architecture claiming redundant failover. Application implementation must use Next.js, Django REST Framework, PostgreSQL, Celery, Redis, SMTP, and Docker Compose as allocated in Chapter 4.
+There are no dedicated hardware/device interfaces. Browser devices require network access; the host requires resources consistent with the declared test environment. One backend VM is an accepted availability limitation, not redundant failover. The public demo distributes frontend/database hosting to Vercel/Supabase, while local development runs the complete stack on one host. The Deployment Model records free-tier limits and accepted monitoring gap D-01; quality requirements remain unverified. Application implementation must use Next.js, Django REST Framework, PostgreSQL, Celery, Redis, SMTP, and Docker Compose as allocated in Chapter 4.
 
 The project has no established certification, jurisdiction-specific retention mandate, institution-specific rubric beyond this document, or contractual SLA. Privacy/security requirements here are explicit project obligations. Dependencies and licensing must be identified during implementation, but this SRS does not invent a legal compliance assessment. AI/ML interfaces are not applicable.
 

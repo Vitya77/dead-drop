@@ -1,12 +1,12 @@
 # Dead Drop: Resiliency Model
 
-Baseline: 2026-12-03. This design covers the current text-only course MVP on one Docker Compose host: **8 logical interactions and 24 failure scenarios**. Ratings describe residual impact with planned safeguards. Frequency, affected population and recovery times are explicit design assumptions. Application fault-injection tests have not been executed.
+Baseline: 2026-12-03. This design covers the text-only course MVP public demo on Vercel, Supabase and one OCI Docker Compose backend VM: **8 logical interactions and 24 failure scenarios**. Ratings describe residual impact with planned safeguards. Frequency, affected population and recovery times are explicit design assumptions. Application fault-injection tests have not been executed.
 
 ## 1. Deliverables and source baseline
 
 - [RMA workbook](../outputs/dead-drop-resiliency-20261203/dead-drop-rma.xlsx): populated copy of the supplied RMA-Workbook.xlsx v4.1 template.
 - [CID image](assets/resiliency-cid.png) and [Graphviz rendering source](diagrams/resiliency-cid.dot). The Mermaid below models the same nodes, routes and IDs. Rebuild the PNG with `rtk proxy dot -Tpng -Gdpi=150 docs/diagrams/resiliency-cid.dot -o docs/assets/resiliency-cid.png`.
-- Source baseline: [SRS](srs.md), [architecture](architecture.md), [concurrency patterns](concurrency.md), [data and recovery model](data-model.md), and [API errors](error-handling.md). Template examples are not requirements for Dead Drop.
+- Source baseline: [SRS](srs.md), [architecture](architecture.md), [concurrency patterns](concurrency.md), [data and recovery model](data-model.md), [Deployment Model](deployment.md), and [API errors](error-handling.md). Template examples are not requirements for Dead Drop.
 
 ## 2. Component Interaction Diagram
 
@@ -15,48 +15,52 @@ Baseline: 2026-12-03. This design covers the current text-only course MVP on one
 ```mermaid
 flowchart TB
     browser["Browser: owner / recipient / approver / admin"]
-    subgraph host["Single Docker Compose host: shared failure boundary"]
-        proxy["Reverse proxy: TLS and routing"]
-        next["Next.js: UI serving"]
+    subgraph vercel["Vercel managed platform"]
+        edge["HTTPS edge: same-origin API rewrite"]
+        next["Next.js UI serving"]
+        edge -.->|"UI: context only"| next
+    end
+    subgraph host["OCI backend VM: shared backend failure boundary"]
+        proxy["Caddy HTTPS ingress"]
         api["Django API: authorization and domain commands"]
-        db[("PostgreSQL: authoritative state and pending work")]
-        beat["One Celery Beat: 30-second scan requests"]
-        redis[("Redis: identifier-only task broker")]
+        beat["One Beat: 30-second scan requests"]
+        redis[("Redis: identifier-only broker")]
         workers["Celery workers: evaluation / relay / cleanup"]
-        backup["Backup / restore process: reconcile before reopening"]
-        proxy -.->|"UI: context only"| next
-        proxy -->|"I1 continuation: /api/v1"| api
-        api <-->|"I2: reads / atomic commands"| db
+        backup["Backup / restore: reconcile before reopening"]
+        proxy -->|"I1: private HTTP continuation"| api
         api -->|"I3: publish wake-ups"| redis
         workers -->|"I3: publish wake-ups"| redis
-        beat -->|"I4: publish scan requests"| redis
+        beat -->|"I4: scan requests"| redis
         redis -->|"I5: consume tasks"| workers
-        workers <-->|"I6: evaluate / claim / commit"| db
-        db <-->|"I8: snapshot / restore"| backup
     end
-    smtp["SMTP service: generic notices; Mailpit for demo"]
-    offhost[("Independent off-host storage: encrypted backups and protected recovery evidence")]
-    browser -->|"I1: HTTPS requests / responses"| proxy
-    workers -->|"I7: SMTP transport"| smtp
-    backup <-->|"I8: backup / restore / reconcile"| offhost
+    db[("Supabase PostgreSQL: authoritative state / pending work")]
+    smtp["Brevo SMTP; Mailpit only locally"]
+    offhost[("Private OCI Object Storage: encrypted backups / protected evidence")]
+    browser -->|"I1: HTTPS requests / responses"| edge
+    edge -->|"I1: HTTPS /api/v1 continuation"| proxy
+    api <-->|"I2: TLS reads / atomic commands"| db
+    workers <-->|"I6: TLS evaluate / claim / commit"| db
+    workers -->|"I7: STARTTLS transport"| smtp
+    db <-->|"I8: TLS export / restore"| backup
+    backup <-->|"I8: HTTPS backup / restore / reconcile"| offhost
 ```
 
-IDs identify logical dependency interactions, not individual API endpoints or user clicks. I1 combines browser, TLS and reverse-proxy routing to the API. I3 groups publication by API and worker producers; I5 separately covers consumption. I8 is the operational backup/restore and recovery-evidence path, not direct database replication or an atomic cross-store transaction. The unnumbered UI edge provides context. Next.js UI-serving failures and independent recovery-evidence publication failures are not separately scored. Mailpit substitutes for deployed SMTP in the demo; it does not establish external deliverability.
+IDs identify logical dependency interactions, not individual API endpoints or user clicks. I1 combines browser, Vercel TLS/rewrite routing, cross-provider HTTPS and Caddy/private API ingress. I3 groups publication by API and worker producers; I5 separately covers consumption. I8 is the operational backup/restore and recovery-evidence path, not direct database replication or an atomic cross-store transaction. The unnumbered UI edge provides context. Next.js UI-serving failures and independent recovery-evidence publication failures are not separately scored. Brevo delivers real public-demo mail. Mailpit substitutes only locally and does not establish external deliverability.
 
-The host, database, disk and time source are shared failure boundaries. A host outage can interrupt several interactions together; these rows are not independent probabilities and their scores must not be summed. Encrypted off-host backups provide recovery, with no live replica or automatic multi-host failover. Server-clock faults remain a dependency assumption from the SRS and are not an additional scored interaction.
+The OCI VM, disk and clock share one backend failure boundary. Vercel, Supabase, DNS, Brevo and Internet paths add independent or correlated failures. VM loss interrupts several interactions but leaves Supabase data intact; destructive database loss requires backup restore. Off-host OCI recovery storage still shares OCI account/region risk. These rows are not independent probabilities and must not be summed. No live replica or automatic backend failover is claimed. Server-clock faults remain a dependency assumption, not another scored interaction.
 
 ## 3. Interaction inventory
 
 | ID | Component / Dependency Interaction | Interaction Description | Failure IDs |
 | --- | --- | --- | --- |
-| I1 | Browser -> API | Authenticated HTTPS requests through the reverse proxy. The API owns authorization and state changes. This logical interaction includes the network, TLS and proxy path. | F1.1, F1.2, F1.3 |
-| I2 | API <-> PostgreSQL | Authoritative account, capsule and session reads and transactional commands. PostgreSQL commit determines whether a change succeeded. | F2.1, F2.2, F2.3 |
+| I1 | Browser -> API | Authenticated HTTPS through Vercel rewrites and Caddy to Django. Includes DNS, both TLS hops and cross-provider networking; Django owns authorization and state changes. | F1.1, F1.2, F1.3 |
+| I2 | API <-> PostgreSQL | Verified-TLS session-pooler access to Supabase for authoritative reads and transactions. Network failure, project pause and quotas can interrupt access; commit determines success. | F2.1, F2.2, F2.3 |
 | I3 | API / workers -> Redis | Publish identifier-only task wake-ups, normally after database commit. Durable pending work stays in PostgreSQL; Redis acceptance does not determine domain success. | F3.1, F3.2, F3.3 |
 | I4 | Celery Beat -> Redis | The single scheduler requests evaluation and database-backed recovery scans every 30 seconds. The best-effort lease reduces duplicate scheduling but is not the correctness boundary. | F4.1, F4.2, F4.3 |
 | I5 | Redis -> workers | Workers consume repeatable Celery tasks containing identifiers. Delivery may be repeated or lost; durable scans and idempotent processing recover domain work. | F5.1, F5.2, F5.3 |
-| I6 | Workers <-> PostgreSQL | Workers claim durable work and atomically evaluate current eligibility, commit release and logical notices, or clean up data using shared Django rules. | F6.1, F6.2, F6.3 |
-| I7 | Workers -> SMTP | Send generic notices outside domain transactions after a durable claim. SMTP acceptance is transport status, not proof of inbox delivery, reading or capsule release. | F7.1, F7.2, F7.3 |
-| I8 | PostgreSQL <-> off-host backup | The backup/restore process exchanges encrypted snapshots with independent storage and reconciles protected recovery records before reopening access. The arrow is an operational path, not PostgreSQL replication. | F8.1, F8.2, F8.3 |
+| I6 | Workers <-> PostgreSQL | Workers use verified TLS to Supabase, claim durable work and atomically evaluate eligibility, commit release/notices or clean up using shared Django rules. | F6.1, F6.2, F6.3 |
+| I7 | Workers -> SMTP | Use Brevo STARTTLS outside domain transactions after a durable claim. SMTP acceptance proves neither inbox delivery nor release; quota and sender status are dependencies. | F7.1, F7.2, F7.3 |
+| I8 | PostgreSQL <-> off-host backup | A VM timer exports Supabase over TLS and exchanges encrypted snapshots with private OCI storage. Reconcile independent evidence before reopening; this is not replication or an atomic cross-store transaction. | F8.1, F8.2, F8.3 |
 
 ## 4. Rating method and assumptions
 
@@ -64,7 +68,7 @@ The workbook retains the supplied Effects, Portion Affected, Detection, Resoluti
 
 - **Effects** describes remaining user-visible impairment after the planned response. A prevented stale-state release can have low residual impact without proving the prevention works; its unmitigated confidentiality consequence remains stated. Backup protection gaps include conditional data loss on a later host failure so latent risk is not scored as harmless.
 - **Portion Affected** uses all service users as the denominator. Fewer than 2% assumes an isolated request/task/recipient; 2-50% assumes a cohort awaiting background/email work; more than 50% assumes a shared core dependency or broad restore gate. There is no measured usage distribution. A wider actual cohort requires rerating.
-- **Detection** runs from the observable fault or configured alert threshold to detection. One-minute monitoring is assumed operational, with external HTTPS checks capable of detecting host loss. For F8.1, the clock starts at the backup-age threshold; it does not promise detection of every failed backup job within five minutes. For F8.2, 5-15 minutes starts when a restore drill attempts the snapshot, and does not bound dormant corruption before that drill. Drill cadence is not established by this model.
+- **Detection** runs from the observable fault or configured alert threshold to detection. Numeric detection bands are target assumptions conditional on full planned monitoring. Demo gap D-01 defers independent one-minute authenticated sampling; current in-host/provider checks cannot bound detection of host/Vercel/DNS loss. These bands are not measured demo performance. For F8.1, the clock starts at the backup-age threshold; it does not promise detection of every failed backup job within five minutes. For F8.2, 5-15 minutes starts when a restore drill attempts the snapshot, and does not bound dormant corruption before that drill. Drill cadence is not established by this model.
 - **Resolution** is the assumed time after detection to restore the affected workflow safely. It includes reconnecting/restarting components, reconciliation and any required next email retry slot. The template's “More than 45 min” band has no upper bound; it cannot demonstrate the 24-hour RTO.
 - **Likelihood** is an ordinal annual frequency estimate for the initiating scenario in this deployment: 1 = less than once a year; 2 = multiple times a year; 3 = more than once a month. It is not measured probability and does not estimate the chance that a safeguard is defective.
 
@@ -81,10 +85,10 @@ Template categories remain 1 for 0-18, 2 for 21-54, and 3 for 56-189. This docum
 | Ordinary API p95 ≤ 2 seconds | Successful ordinary operations under the SRS reference load, with unexpected errors below 1%. |
 | Release ≤ 60 seconds | From authoritative eligibility to committed release during healthy operation, and for overdue eligible capsules once all services recover. SMTP completion is separate. |
 | Availability ≥ 99% per calendar month | A one-minute sample requires an authenticated read and scheduler/worker progress no more than 60 seconds stale. Missing samples and maintenance count unavailable. SMTP failure is reported separately. |
-| RPO ≤ 24 hours; RTO ≤ 24 hours | Daily usable encrypted off-host recovery points and a timed restore of the complete service. A single-host design can still lose data inside the RPO window. |
+| RPO ≤ 24 hours; RTO ≤ 24 hours | Daily usable encrypted off-host recovery points and a timed restore of the complete service. Destructive database loss can still lose data inside the RPO window; VM loss alone does not erase Supabase data. |
 | Inactivity grace = seven elapsed days | Starts when the warning is durably created, including after an outage. SMTP failure does not shorten or extend it. |
 
-These are SRS targets, not observed results. The workbook's broad timing bands do not replace them.
+These are SRS targets, not observed results. D-01 leaves independent availability measurement open; the free demo differs from the performance reference fixture. The workbook's timing bands do not replace acceptance evidence.
 
 ## 5. Failure model
 
@@ -94,19 +98,19 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F1.1: HTTPS endpoint unavailable
 
-**Failure:** DNS, TLS or reverse-proxy failure prevents the browser from reaching the API.
+**Failure:** DuckDNS/TLS, Vercel quota/rewrite or Caddy failure prevents browser API access across the provider boundary.
 
 **Response:** Show service unavailable without claiming a save or check-in succeeded. Preserve the current form in memory. Never bypass TLS or access checks.
 
 **Residual effect:** Interactive reads and commands are unavailable. Background release may continue if the host and workers remain healthy.
 
-**Detection:** External HTTPS synthetic read fails. Correlate DNS/TLS/proxy checks with API reachability without logging credentials.
+**Detection:** Inspect provider/routing errors and test frontend HTTPS. Independent synthetic reads are deferred under D-01; current host checks cannot bound external-outage detection.
 
 **Resolution:** Repair DNS, certificate or proxy configuration, then verify an authenticated read and a committed command before closing the incident.
 
 **Ratings:** Effects: Major impairment of core functionality or data loss (7); Portion Affected: More than 50% (3); Detection: Less than 5 min (0.5); Resolution: Between 5 min and 45 min (1); Likelihood: Multiple times a year (2). **IMPACT 31.5; RISK 63; category 3.**
 
-**Assumptions:** Assume a shared endpoint outage affects over half of users and severely impairs core access. External one-minute sampling detects it within five minutes; repair is assumed to take 5-45 minutes. Likelihood is an unmeasured frequency assumption.
+**Assumptions:** Assume a shared endpoint outage affects over half of users and severely impairs core access. The below-five-minute estimate requires deferred independent sampling; repair is assumed to take 5-45 minutes. Likelihood is an unmeasured frequency assumption.
 
 **Planned test:** Break proxy routing or use an invalid test certificate. Assert that the client reports failure, makes no success claim, and never falls back to insecure HTTP.
 
@@ -156,21 +160,21 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F2.1: Database unavailable
 
-**Failure:** PostgreSQL stops or the API loses its database connection, preventing authoritative reads and writes.
+**Failure:** Supabase outage/pause, pooler/TLS failure or cross-provider connectivity loss prevents authoritative reads and writes.
 
 **Response:** Reject affected operations without granting access or claiming success. Return SERVICE_UNAVAILABLE when possible. Treat a lost commit acknowledgment as an uncertain outcome.
 
-**Residual effect:** Most interactive functionality is unavailable. On the shared host/database, background processing may also stop. Recovery can lose data inside the declared RPO window after destructive failure.
+**Residual effect:** Interactive and database-dependent background work stop. VM loss alone leaves Supabase data intact; destructive database loss can lose data inside the RPO window.
 
 **Detection:** Database health checks, API connection errors and external authenticated-read failure identify the outage.
 
-**Resolution:** Restore database connectivity or execute the protected restore procedure. Reconcile committed outcomes and recovery records before reopening affected access.
+**Resolution:** Restore networking/TLS/pooler access or resume the project; use protected restore only for actual database loss. Reconcile committed outcomes and recovery records before reopening affected access.
 
 **Ratings:** Effects: Major impairment of core functionality or data loss (7); Portion Affected: More than 50% (3); Detection: Less than 5 min (0.5); Resolution: More than 45 min (1.5); Likelihood: Multiple times a year (2). **IMPACT 42; RISK 84; category 3.**
 
 **Assumptions:** A shared database outage affects over half of users with major impairment. Detection is assumed below five minutes; recovery may exceed 45 minutes while remaining subject to the 24-hour RTO. Likelihood is an unmeasured frequency assumption.
 
-**Planned test:** Stop PostgreSQL during reads and before/after a command commit. Assert no unauthorized content, no false success, transaction rollback where appropriate and reconciliation of uncertain commits.
+**Planned test:** Block remote DB access or simulate project pause around reads/commit; keep destructive tests on disposable local PostgreSQL. Assert no unauthorized content, no false success, transaction rollback where appropriate and reconciliation of uncertain commits.
 
 **Traceability:** [REQ-REL-001](srs.md#req-rel-001-backup-and-service-recovery), [REQ-FUNC-021](srs.md#req-func-021-commit-release-atomically), [REQ-SEC-002](srs.md#req-sec-002-server-enforced-authorization).
 
@@ -196,15 +200,15 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F2.3: Database storage full
 
-**Failure:** PostgreSQL storage or WAL capacity is exhausted and durable writes fail.
+**Failure:** Supabase storage/connection quotas, or disposable local PostgreSQL WAL/storage exhaustion, prevent durable writes.
 
 **Response:** Reject failed writes and roll back their transaction. Never acknowledge an activation, deletion or check-in before its commit. Preserve access restrictions when state is uncertain.
 
-**Residual effect:** Core writes are unavailable for many users. Reads may also become unavailable; worker progress and backup completion can degrade on the same host.
+**Residual effect:** Core writes are unavailable for many users. Reads, workers and backup exports can also fail through the shared managed database dependency.
 
 **Detection:** Disk/WAL capacity alerts, database write errors, failed synthetic commands and stale worker progress identify the fault.
 
-**Resolution:** Expand storage or remove only verified disposable files. Restore PostgreSQL health and validate integrity, pending work and backups before resuming normal operation.
+**Resolution:** Inspect managed quotas/connections. Remove only expired/disposable synthetic data under retention rules; paid upgrades need an explicit revised decision. Validate integrity, pending work and backups after recovery.
 
 **Ratings:** Effects: Major impairment of core functionality or data loss (7); Portion Affected: More than 50% (3); Detection: Less than 5 min (0.5); Resolution: More than 45 min (1.5); Likelihood: Less than once a year (1). **IMPACT 42; RISK 42; category 2.**
 
@@ -466,7 +470,7 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F7.1: Temporary SMTP failure
 
-**Failure:** SMTP is unreachable or returns a temporary 4xx response during a notification attempt.
+**Failure:** Brevo STARTTLS is unreachable, throttles at its daily quota, or returns a temporary 4xx response during an attempt.
 
 **Response:** Record the failed reserved attempt and schedule the next fixed slot. Allow at most five attempts: initially, then approximately 5 minutes, 30 minutes, 2 hours and 24 hours from the first attempt.
 
@@ -486,21 +490,21 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F7.2: Permanent SMTP rejection
 
-**Failure:** SMTP returns a permanent 5xx recipient/policy rejection that cannot be resolved by immediate automatic retries.
+**Failure:** Brevo returns a permanent recipient rejection or account-wide sender/activation policy rejection; immediate retries cannot resolve it.
 
 **Response:** Mark the notification FAILED when appropriate, stop that automatic cycle and show the failure to authorized operators. Never undo release or include capsule text in diagnostic logs.
 
-**Residual effect:** A small group does not receive email. Existing accounts can still use in-app status; an unregistered or unverified invitee may be unable to complete the email-dependent workflow.
+**Residual effect:** A recipient or wider email-dependent cohort receives no mail. In-app status remains available, but verification/recovery and invitation workflows may be blocked.
 
 **Detection:** Permanent SMTP result and failed-notification status identify the failed recipient without exposing raw email bodies or secrets.
 
 **Resolution:** Resolve the transport or participant configuration through supported operations. An administrator may start a fresh audited bounded retry cycle; changing an account email is outside this MVP.
 
-**Ratings:** Effects: Some reduction of functionality (3); Portion Affected: Less than 2% (1); Detection: Less than 5 min (0.5); Resolution: More than 45 min (1.5); Likelihood: Multiple times a year (2). **IMPACT 6; RISK 12; category 1.**
+**Ratings:** Effects: Some reduction of functionality (3); Portion Affected: Between 2% and 50% (2); Detection: Less than 5 min (0.5); Resolution: More than 45 min (1.5); Likelihood: Multiple times a year (2). **IMPACT 12; RISK 24; category 2.**
 
-**Assumptions:** Assume fewer than 2% of users are affected by an individual recipient rejection. Functionality is reduced, detection is below five minutes and resolution may exceed 45 minutes. Likelihood is an unmeasured frequency assumption.
+**Assumptions:** An individual rejection may affect fewer than 2%; this revised row assumes 2-50% for an account-wide sender rejection affecting email-dependent users. Functionality is reduced, detection is below five minutes and resolution may exceed 45 minutes. Likelihood is an unmeasured frequency assumption.
 
-**Planned test:** Reject one recipient permanently. Assert visible failure, no retry storm, unchanged release/access state and one audited retry cycle after an authorized administrator action.
+**Planned test:** Reject one recipient, then simulate a disabled/unverified sender. Assert visible failure, no retry storm, unchanged release/access and one audited retry cycle after correction.
 
 **Traceability:** [REQ-FUNC-024](srs.md#req-func-024-create-email-and-in-app-notices), [REQ-FUNC-025](srs.md#req-func-025-retry-and-expose-email-failures), [REQ-FUNC-030](srs.md#req-func-030-explain-current-status-and-history).
 
@@ -532,15 +536,15 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 **Response:** Alert on recovery-point age and repair the backup path. Keep the currently healthy service available, but report RPO exposure. Do not treat a local-only copy as an off-host backup.
 
-**Residual effect:** Current users may see no immediate interruption, but a later destructive host loss can cause major data loss beyond the accepted RPO for over half of users.
+**Residual effect:** Current users may see no immediate interruption, but a later destructive database loss can cause major data loss beyond the accepted RPO for over half of users.
 
-**Detection:** Track successful usable off-host recovery-point age and job/upload failures. Age over 24 hours must produce an operator alert by the next one-minute monitoring sample.
+**Detection:** Track successful usable off-host recovery-point age and job/upload failures. The target is an alert by the next one-minute sample after age exceeds 24 hours. Host/provider signals are planned; D-01 prevents claiming complete independent demo detection.
 
 **Resolution:** Repair backup credentials, storage or capacity and create and verify a fresh encrypted off-host snapshot. A later successful backup does not erase an earlier RPO breach.
 
 **Ratings:** Effects: Major impairment of core functionality or data loss (7); Portion Affected: More than 50% (3); Detection: Less than 5 min (0.5); Resolution: More than 45 min (1.5); Likelihood: Multiple times a year (2). **IMPACT 42; RISK 84; category 3.**
 
-**Assumptions:** Score the conditional host-loss consequence as major impairment/data loss for over half of users, rather than zero for a latent protection gap. Detection is within five minutes after the age threshold; repair may exceed 45 minutes. Likelihood is an unmeasured frequency assumption.
+**Assumptions:** Score the conditional database-loss consequence as major impairment/data loss for over half of users, rather than zero for a latent protection gap. Detection is within five minutes after the age threshold; repair may exceed 45 minutes. Likelihood is an unmeasured frequency assumption.
 
 **Planned test:** Fail the backup upload until age exceeds 24 hours. Verify the alert, missing-sample handling and a newly usable off-host recovery point after repair; measure its actual age.
 
@@ -552,7 +556,7 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 **Response:** Do not reopen service using unverified state. Try another verified retained snapshot and available key; measure its recovery-point age and reconcile protected recovery records.
 
-**Residual effect:** Host-loss recovery may exceed 24 hours or lose more than 24 hours of data. If no usable snapshot/key exists, permanent content loss is possible for most users.
+**Residual effect:** Database-loss recovery may exceed 24 hours or lose more than 24 hours of data. If no usable snapshot/key exists, permanent content loss is possible for most users.
 
 **Detection:** Restore drills, integrity checks and decryption failures reveal unusable recovery points. A successful upload alone does not establish restorability.
 
@@ -588,8 +592,14 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ## 6. Validation and future fault-injection work
 
-Artifact validation on 2026-12-03 confirmed eight matching interaction IDs, exactly three distinct failures per interaction, 24 complete workbook rows, six dropdown ranges and unchanged weighting values and styles. All 72 impact, risk and category results matched an independent calculation, including after recalculation of a disposable copy in LibreOffice. Input-change, missing-input and valid-zero checks passed in the authoring engine, and starting ratings were restored. All 100 local links/anchors checked across this document and the README resolved. The PNG, all narrative/rating rows and the three worksheets were visually reviewed. The inherited Cambria/Calibri theme was retained; authored worksheet cells use Calibri. These checks validate the model artifacts only.
+The initial single-host artifact review on 2026-12-03 confirmed eight matching interaction IDs, exactly three distinct failures per interaction, 24 complete workbook rows, six dropdown ranges and unchanged weighting values and styles. All 72 impact, risk and category results matched an independent calculation, including after recalculation of a disposable copy in LibreOffice. Input-change, missing-input and valid-zero checks passed in the authoring engine, and starting ratings were restored. All 100 local links/anchors checked across this document and the README resolved. The PNG, all narrative/rating rows and the three worksheets were visually reviewed. The inherited Cambria/Calibri theme was retained; authored worksheet cells use Calibri. These checks validate the model artifacts only.
 
 Execute future fault injection in a disposable environment. Use the test attached to every failure ID and the SRS [outage/recovery](srs.md#sc-17-outages-and-recovery), [atomicity/races](srs.md#sc-11-atomicity-and-concurrent-actions), [notification](srs.md#sc-13-notifications-and-retries), [restore/retention](srs.md#sc-15-deletion-retention-and-restoration) and [observability](srs.md#sc-16-audit-and-observability) scenarios. Record detection time, time to safe recovery, pending-work age, affected cohort, release/notice uniqueness and content-access outcome. Trace IDs and opaque metadata must suffice without message text, passwords, tokens or raw email bodies.
 
 A prevented fault needs positive evidence: no early/unauthorized release, no lost committed pending work, no resurrection of removed access, and no duplicated logical release/notice. Recheck both commit orders for state races. SMTP acceptance alone proves neither inbox delivery nor reading. Reassess the estimated ratings when measurements exist; application scenario statuses remain Planned until evidence is collected.
+
+### Deployment-baseline revision
+
+The distributed revision retains I1-I8 and all 24 failure IDs. F1.1 includes DNS, Vercel quota/rewrite and cross-provider TLS; F2.1/F2.3 include Supabase pause, pooler/network and quotas; I8 distinguishes VM rebuild from database restore. F7.2 increases Portion Affected to 2-50% for account-wide sender rejection, changing impact/risk/category from 6/12/1 to 12/24/2. Other ordinal estimates are retained without new measurements. Detection bands require full planned controls, not D-01-limited demo monitoring. The original artifact-review paragraph is historical; revision checks are recorded after regeneration.
+
+Revision artifact checks on 2026-12-03 passed: all 72 saved impact/risk/category values matched independent calculations and these Markdown ratings. Changing F7.2's population back to the original band changed risk to 12 while F1.1 stayed unchanged; the revised band was restored and saved risk 24 was verified after reimport. Original tabs, styles, formulas, tables, named ranges, six dropdown ranges, weights, merges and freeze panes were preserved. Changed narratives/notes and the updated CID were rendered and visually inspected. Native Excel/LibreOffice recalculation was not rerun for this revision; authoring-engine recalculation and saved-cache checks are artifact evidence only, not fault-injection or deployed detection evidence.

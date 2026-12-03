@@ -157,7 +157,7 @@ def page_decoration(canvas, doc):
     canvas.setFont("Helvetica", 8)
     canvas.drawString(48, height - 30, "DEAD DROP  /  SOFTWARE REQUIREMENTS SPECIFICATION")
     canvas.setFillColor(colors.HexColor("#64748B"))
-    canvas.drawString(48, 27, "Version 0.1  |  2026-10-20  |  Course MVP")
+    canvas.drawString(48, 27, "Version 0.2  |  2026-12-03  |  Course MVP")
     canvas.drawRightString(width - 48, 27, str(doc.page))
     canvas.restoreState()
 
@@ -184,7 +184,7 @@ def build_pdf(text: str) -> list[str]:
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     doc = SRSDocument(str(OUTPUT), pagesize=A4, leftMargin=48, rightMargin=48,
                       topMargin=58, bottomMargin=48, title="Dead Drop - Software Requirements Specification",
-                      author="Dead Drop Team", subject="Course MVP SRS, version 0.1")
+                      author="Dead Drop Team", subject="Course MVP SRS, version 0.2")
     frame = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height,
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     doc.addPageTemplates(PageTemplate(id="SRS", frames=frame, onPage=page_decoration))
@@ -293,7 +293,7 @@ def validate_pdf(fragments: list[str]) -> int:
     for number, page in enumerate(reader.pages, start=1):
         lines = (page.extract_text() or "").splitlines()
         assert lines[:3] == ["DEAD DROP  /  SOFTWARE REQUIREMENTS SPECIFICATION",
-                            "Version 0.1  |  2026-10-20  |  Course MVP", str(number)], "Page furniture mismatch"
+                            "Version 0.2  |  2026-12-03  |  Course MVP", str(number)], "Page furniture mismatch"
         bodies.append("\n".join(lines[3:]))
     text = "\n".join(bodies)
     compact = lambda value: re.sub(r"\s+", "", unescape(value))

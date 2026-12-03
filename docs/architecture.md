@@ -4,57 +4,59 @@ This document details the architecture allocated in [SRS Chapter 4](srs.md#4-hig
 
 ## 1. Architectural style
 
-Dead Drop is a **modular monolith with a single-page frontend and asynchronous workers**, deployed on one Docker Compose host:
+Dead Drop is a **modular monolith with a single-page frontend and asynchronous workers**, deployed across Vercel, Supabase and one OCI Docker Compose backend host (see the [Deployment Model](deployment.md)):
 
 * **SPA + BFF-less API.** Next.js serves the responsive UI; the browser calls the Django REST Framework API on the same HTTPS origin through a reverse proxy.
 * **Modular backend.** One Django codebase is split into domain modules (identity, capsules, policy, participants, notifications, administration, audit). The API, Celery workers, and Celery Beat run the same image with different commands, so domain rules are shared rather than duplicated.
 * **Database as the source of truth.** PostgreSQL holds all authoritative state, including pending work. Redis is only a broker: losing it delays work but never loses releases or notifications.
 * **Event-driven background processing.** Release evaluation, email delivery, and cleanup run in workers with at-least-once semantics and idempotent handlers (see [concurrency.md](concurrency.md)).
 
-Microservices and serverless were rejected for the course MVP: the domain requires multi-entity atomic transactions (owner + capsule + approvals + notifications) that a single database makes simple, and a single host matches the accepted availability boundary in SRS §7.4.
+Backend microservices and serverless task execution were rejected for the course MVP: one Django codebase and one authoritative PostgreSQL database keep multi-entity atomic transactions simple. Next.js is hosted on Vercel, PostgreSQL on Supabase, and long-running Django/Redis/Celery processes on one OCI Always Free VM. This distributed placement does not add redundant backend failover. Local development retains the complete single-host Compose topology.
 
 ## 2. Component view
 
 ```mermaid
 flowchart TB
-    browser["Browser<br/>access token in memory<br/>HttpOnly refresh cookie"]
-    smtp["Deployed SMTP"]
-    backups[("Off-host encrypted backups")]
-
-    subgraph host["Single Docker Compose host"]
-        proxy["Reverse proxy<br/>TLS, one HTTPS origin"]
+    browser["Browser<br/>in-memory access token / HttpOnly refresh cookie"]
+    subgraph vercel["Vercel Hobby"]
+        edge["HTTPS edge<br/>same-origin /api/v1 rewrite"]
         next["Next.js<br/>Responsive UI"]
-        api["Django REST Framework<br/>identity, domain rules, authorization"]
-        db[("PostgreSQL<br/>authoritative state, outbox")]
-        redis[("Redis<br/>Celery broker")]
-        beat["Celery Beat (exactly one)<br/>periodic scans"]
-        worker["Celery workers<br/>evaluation, delivery, cleanup"]
-        sink["Demo email sink"]
+        edge -->|UI| next
     end
-
-    browser -->|HTTPS| proxy
-    proxy -->|UI| next
-    proxy -->|/api/v1| api
-    api <-->|atomic commands| db
-    api -->|dispatch after commit| redis
-    beat -->|scan requests| redis
-    redis -->|repeatable tasks| worker
-    worker <-->|evaluate, reconcile, commit| db
-    worker -->|demo SMTP| sink
-    worker -->|generic notices| smtp
-    db <-->|backup / restore| backups
+    subgraph host["OCI VM: Docker Compose backend"]
+        proxy["Caddy<br/>backend HTTPS ingress"]
+        api["Django REST Framework<br/>identity, domain rules, authorization"]
+        redis[("Redis<br/>identifier-only broker")]
+        beat["Exactly one Celery Beat<br/>30-second scan requests"]
+        worker["Celery workers<br/>evaluation, delivery, cleanup"]
+        backup["Backup / recovery process<br/>reconcile before reopening"]
+        proxy -->|private HTTP| api
+        api -->|after-commit dispatch| redis
+        beat -->|scan requests| redis
+        redis -->|repeatable tasks| worker
+    end
+    db[("Supabase PostgreSQL<br/>authoritative state, outbox<br/>Data API disabled")]
+    smtp["Brevo SMTP<br/>real credential mail / generic notices"]
+    backups[("Private OCI Object Storage<br/>encrypted backups / protected recovery evidence")]
+    browser -->|HTTPS| edge
+    edge -->|HTTPS /api/v1| proxy
+    api <-->|verified PostgreSQL TLS| db
+    worker <-->|verified PostgreSQL TLS| db
+    worker -->|STARTTLS| smtp
+    db <-->|export / gated restore| backup
+    backup <-->|HTTPS| backups
 ```
 
 | Component | Responsibility | Key requirements |
 | --- | --- | --- |
-| Reverse proxy | TLS termination, routing `/` to Next.js and `/api/v1` to Django, request-size limits, edge rate limiting. | REQ-SEC-003 |
+| Vercel edge / Caddy | Vercel serves the UI and rewrites `/api/v1` over HTTPS to Caddy; Caddy terminates backend TLS and routes to private Django. Enforce request limits at the appropriate boundary. | REQ-SEC-003 |
 | Next.js | UI screens from SRS §7.1; keeps the access token only in memory; never decides release. | REQ-USE-001, REQ-PORT-001, REQ-SEC-001 |
 | Django API | Registration, sessions, capsule commands, policy validation, object-level authorization, Problem Details errors. | REQ-FUNC-001…014, 019, 022, 023, 026…030, REQ-SEC-002 |
 | PostgreSQL | Accounts, capsules, activations, grants, approvals, warnings, sessions, notification outbox, audit metadata. | REQ-REL-001, REQ-SEC-004, REQ-COMP-001 |
 | Redis | Carries task identifiers only; no message text. | REQ-REL-002 |
 | Celery Beat | Single scheduler emitting evaluation and recovery scans every 30 s. | REQ-PERF-002, REQ-REL-002 |
 | Celery workers | Condition evaluation, atomic release, outbox relay to SMTP, deletion cleanup. | REQ-FUNC-015…018, 021, 024, 025 |
-| SMTP / email sink | Transport for generic notices; no release authority. | REQ-FUNC-024, REQ-FUNC-025 |
+| Brevo / local Mailpit | Deployed SMTP delivers credential mail and generic notices; Mailpit captures local test mail only. Neither determines release. | REQ-FUNC-024, REQ-FUNC-025 |
 
 ## 3. Key flows
 
@@ -147,4 +149,6 @@ sequenceDiagram
 
 ## 4. Deployment summary
 
-The deployment view is in [SRS §4.2](srs.md#42-components-and-deployment). The containers are `proxy`, `frontend`, `api`, `worker` (scalable), `beat` (exactly one replica), `postgres`, `redis`, and `mailpit` (demo email sink). Secrets (SMTP credentials, encryption and signing keys) come from environment variables or Docker secrets and are never baked into images.
+The [Deployment Model](deployment.md) owns the infrastructure inventory, ports, free-tier budgets, secrets, mixed automatic/manual release procedure and recovery runbook. Public demo containers are `proxy`, `api`, `worker`, `beat` and `redis`; Next.js and PostgreSQL are managed separately. The same backend image runs API/worker/Beat with different commands. Local development additionally runs `frontend`, `postgres` and `mailpit` on the Compose host. Secrets are supplied outside Git/images.
+
+The 99% monthly availability, 60-second release and 24-hour RPO/RTO are unverified SRS targets. Demo gap D-01 defers independent once-per-minute authenticated availability sampling; local checks and provider metrics cannot prove the monthly target. Free-provider pause, reclamation, quota and cross-provider network risks remain explicit.

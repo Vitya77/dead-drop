@@ -39,3 +39,9 @@ The version 0.1 export was checked as follows:
 * Permissions, lifecycle transitions, ALL/ANY tables, warning timing, suspension, deletion, and recovery scenarios were reviewed for consistency with the requirements. This is a documentation review, not evidence that the application behaves this way.
 
 Regenerate and repeat the checks after changing the SRS or diagram sources; this review applies to the delivered version 0.1 artifacts.
+
+## Deployment baseline 0.2
+
+The 2026-12-03 revision updates public-demo placement to Vercel/Supabase/OCI and records monitoring gap D-01. The earlier version 0.1 review above is historical, not evidence for this revision. Run the full exporter and visually inspect every regenerated page before recording revision 0.2 artifact validation. The deployment PNG/SVG and resiliency CID are built separately using commands in their owning documents; the SRS embeds its updated component/context figures, not the full infrastructure diagram.
+
+Revision 0.2 artifact validation on 2026-12-03 passed: full source/PDF text, URL and three-image parity; 30 functional and 15 non-functional requirements; all 20 planned scenarios; current version/date on all 36 pages. All pages were rendered with Poppler and visually reviewed, including the component diagram and dense traceability table at full page size. A repository-wide check resolved 270 local links/anchors and confirmed unchanged functional requirements, requirement IDs/acceptance criteria and OpenAPI. Git whitespace validation passed; generated PDFs are marked binary in `.gitattributes` so PDF cross-reference padding is not treated as source whitespace. Application and cloud checks remain Planned / Not collected.
