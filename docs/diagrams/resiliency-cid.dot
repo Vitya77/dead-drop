@@ -1,0 +1,34 @@
+digraph ResiliencyCID {
+  graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.6", ranksep="0.8", fontname="Helvetica", fontsize=20, label="Dead Drop: Component Interaction Diagram (CID)", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F1F5F9", color="#94A3B8", fontname="Helvetica", fontsize=12, margin="0.2,0.16"];
+  edge [fontname="Helvetica", fontsize=11, color="#475569", arrowsize=0.7];
+  browser [label="Browser\nOwner / recipient / approver / admin", fillcolor="#DBEAFE"];
+  subgraph cluster_host {
+    label="Single Docker Compose host (shared failure boundary)"; color="#94A3B8"; style=rounded; fontsize=16;
+    proxy [label="Reverse proxy\nTLS and routing"];
+    next [label="Next.js\nUI serving"];
+    api [label="Django API\nAuthorization and domain commands", fillcolor="#DBEAFE"];
+    db [label="PostgreSQL\nAuthoritative state and pending work", shape=cylinder, fillcolor="#DCFCE7"];
+    beat [label="One Celery Beat\n30-second scan requests"];
+    redis [label="Redis\nIdentifier-only task broker", shape=cylinder];
+    workers [label="Celery workers\nEvaluation / relay / cleanup", fillcolor="#DBEAFE"];
+    backup [label="Backup / restore process\nReconciliation before reopening", style="rounded,dashed,filled"];
+    {rank=same; next; api; beat;}
+    {rank=same; db; redis;}
+    proxy -> next [label="UI (context)", style=dashed, color="#94A3B8"];
+    proxy -> api [label="I1 continuation: /api/v1"];
+    api -> db [label="I2  Reads / atomic commands", dir=both];
+    api -> redis [label="I3  Publish wake-ups"];
+    beat -> redis [label="I4  Publish scan requests"];
+    redis -> workers [label="I5  Consume tasks"];
+    workers -> redis [label="I3  Publish wake-ups", constraint=false];
+    workers -> db [label="I6  Evaluate / claim / commit", dir=both, constraint=false];
+    db -> backup [label="I8  Snapshot / restore", dir=both];
+  }
+  smtp [label="SMTP service\nGeneric notices only\nMailpit is the demo substitute", fillcolor="#FEF3C7"];
+  offhost [label="Independent off-host storage\nEncrypted backups\nProtected recovery evidence", shape=cylinder, fillcolor="#FEF3C7"];
+  browser -> proxy [label="I1  HTTPS requests / responses"];
+  workers -> smtp [label="I7  SMTP transport"];
+  backup -> offhost [label="I8  Backup / restore / reconcile", dir=both];
+  {rank=same; smtp; offhost;}
+}
