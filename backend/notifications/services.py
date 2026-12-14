@@ -57,3 +57,59 @@ def queue_account_email(recipient_email: str, template: str, **values: str) -> N
         recipient_email,
         {"template": template, **values},
     )
+
+
+def create_notice(
+    event_id: uuid.UUID,
+    kind: str,
+    recipient_email: str,
+    capsule_id: uuid.UUID,
+    activation_id: uuid.UUID | None = None,
+    template: str | None = None,
+) -> None:
+    """Record the in-app and email notices of one event for one recipient.
+
+    The notice never carries capsule text; both rows are unique per event and recipient.
+
+    :param event_id: Stable id of the domain event.
+    :param kind: A ``NotificationKind`` value.
+    :param recipient_email: Canonical address of the recipient.
+    :param capsule_id: Capsule the notice concerns.
+    :param activation_id: Activation the notice concerns, if any.
+    :param template: Email template name; defaults to the lower-cased kind.
+    """
+    Notification.objects.get_or_create(
+        event_id=event_id,
+        recipient_email=recipient_email,
+        channel=Channel.IN_APP,
+        defaults={
+            "kind": kind,
+            "capsule_id": capsule_id,
+            "activation_id": activation_id,
+            "status": NotificationStatus.AVAILABLE,
+        },
+    )
+    queue_email(
+        event_id,
+        kind,
+        recipient_email,
+        {"template": template or kind.lower(), "capsuleId": str(capsule_id)},
+        capsule_id,
+        activation_id,
+    )
+
+
+def suppress_capsule_notices(capsule_id: uuid.UUID, activation_id: uuid.UUID | None = None) -> None:
+    """Cancel unsent and unread notices that no longer apply.
+
+    :param capsule_id: Capsule whose notices become obsolete.
+    :param activation_id: Restrict to one activation; ``None`` suppresses every activation.
+    """
+    obsolete = Notification.objects.filter(
+        capsule_id=capsule_id,
+        status__in=[NotificationStatus.PENDING, NotificationStatus.AVAILABLE],
+    )
+    if activation_id is not None:
+        obsolete = obsolete.filter(activation_id=activation_id)
+
+    obsolete.update(status=NotificationStatus.SUPPRESSED, completed_at=timezone.now())

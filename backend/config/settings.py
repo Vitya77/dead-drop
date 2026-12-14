@@ -13,6 +13,7 @@ INSTALLED_APPS = [
     "core",
     "identity",
     "notifications",
+    "capsules",
 ]
 
 MIDDLEWARE = [
