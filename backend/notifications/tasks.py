@@ -1,5 +1,7 @@
 from celery import shared_task
+from django.conf import settings
 
+from audit.services import touch_heartbeat
 from notifications import delivery
 
 
@@ -9,4 +11,9 @@ def relay_outbox() -> int:
 
     :returns: Number of send attempts made.
     """
-    return delivery.relay_outbox()
+    if settings.MAINTENANCE_MODE:
+        return 0
+    sent = delivery.relay_outbox()
+    touch_heartbeat("outbox")
+
+    return sent

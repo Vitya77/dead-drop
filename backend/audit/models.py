@@ -38,3 +38,10 @@ class RecoveryRecord(models.Model):
     activation_ref = models.UUIDField(null=True)
     event_ref = models.UUIDField(null=True)
     occurred_at = models.DateTimeField(auto_now_add=True)
+
+
+class Heartbeat(models.Model):
+    """Last successful run of a background duty, used for operational health."""
+
+    name = models.CharField(max_length=32, primary_key=True)
+    at = models.DateTimeField()

@@ -1,7 +1,9 @@
 import uuid
 
 from celery import shared_task
+from django.conf import settings
 
+from audit.services import touch_heartbeat
 from capsules import engine
 
 
@@ -11,7 +13,12 @@ def evaluate_due_capsules() -> int:
 
     :returns: Number of capsules released by this scan.
     """
-    return engine.evaluate_due_capsules()
+    if settings.MAINTENANCE_MODE:
+        return 0
+    released = engine.evaluate_due_capsules()
+    touch_heartbeat("evaluation")
+
+    return released
 
 
 @shared_task(name="capsules.evaluate_capsule")

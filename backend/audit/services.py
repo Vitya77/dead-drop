@@ -1,6 +1,8 @@
 import uuid
 
-from audit.models import AuditEvent, RecoveryKind, RecoveryRecord
+from django.utils import timezone
+
+from audit.models import AuditEvent, Heartbeat, RecoveryKind, RecoveryRecord
 from core.context import current_trace_id
 
 
@@ -50,3 +52,11 @@ def record_recovery(
 
 
 __all__ = ["RecoveryKind", "record_audit", "record_recovery"]
+
+
+def touch_heartbeat(name: str) -> None:
+    """Record that a background duty just completed a pass.
+
+    :param name: Duty name such as ``evaluation``, ``outbox`` or ``backup``.
+    """
+    Heartbeat.objects.update_or_create(name=name, defaults={"at": timezone.now()})

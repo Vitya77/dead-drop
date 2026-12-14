@@ -36,3 +36,9 @@ ERROR_CATALOG: dict[str, tuple[int, str]] = {
 PROBLEM_CONTENT_TYPE = "application/problem+json"
 ERROR_TYPE_BASE = "https://deaddrop.example/errors"
 TRACE_ID_HEADER = "X-Request-ID"
+
+ACCOUNT_RATE_LIMIT = 120
+ANONYMOUS_RATE_LIMIT = 300
+RATE_WINDOW_SECONDS = 60
+HEARTBEAT_STALE_SECONDS = 60
+BACKUP_STALE_SECONDS = 24 * 60 * 60

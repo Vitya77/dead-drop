@@ -1,7 +1,8 @@
 import uuid
 from collections.abc import Callable
 
-from django.http import HttpRequest, HttpResponse
+from django.conf import settings
+from django.http import HttpRequest, HttpResponse, JsonResponse
 
 from core.constants import TRACE_ID_HEADER
 from core.context import trace_id_var
@@ -29,3 +30,28 @@ class TraceIdMiddleware:
         response[TRACE_ID_HEADER] = request.trace_id
 
         return response
+
+
+class MaintenanceMiddleware:
+    """Answer 503 for everything except health and ops while a restore is being reconciled."""
+
+    OPEN_PREFIXES = ("/api/v1/health", "/api/v1/ops/")
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        """Store the next handler in the chain.
+
+        :param get_response: The next middleware or view.
+        """
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        """Short-circuit requests in maintenance mode.
+
+        :param request: The incoming request.
+        :returns: A Problem Details 503, or the downstream response.
+        """
+        if settings.MAINTENANCE_MODE and not request.path.startswith(self.OPEN_PREFIXES):
+            body = {"type": "about:blank", "title": "Service unavailable", "status": 503, "code": "SERVICE_UNAVAILABLE"}
+            return JsonResponse(body, status=503, content_type="application/problem+json")
+
+        return self.get_response(request)
