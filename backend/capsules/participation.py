@@ -13,6 +13,7 @@ from capsules.models import (
     Capsule,
     CapsuleState,
 )
+from audit.services import record_audit
 from core.errors import ApiError
 from core.timeutils import iso
 from identity.models import Account
@@ -56,7 +57,9 @@ def approve(account: Account, assignment_id: uuid.UUID, activation_id: uuid.UUID
     if activation.id != activation_id:
         raise ApiError("ACTIVATION_STALE")
 
-    approval, _ = Approval.objects.get_or_create(activation=activation, assignment=assignment, account=account)
+    approval, created = Approval.objects.get_or_create(activation=activation, assignment=assignment, account=account)
+    if created:
+        record_audit("APPROVAL", account.id, capsule.id)
     suppress_capsule_notices(capsule.id, activation.id, [NotificationKind.APPROVAL_REQUEST])
 
     return approval
@@ -93,5 +96,7 @@ def check_in(account: Account) -> tuple[Any, int]:
             warning_started_at=None, warning_event_id=None
         )
         suppress_capsule_notices(capsule.id, kinds=[NotificationKind.INACTIVITY_WARNING])
+
+    record_audit("CHECK_IN", locked.id, locked.id)
 
     return now, len(capsules)

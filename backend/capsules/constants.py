@@ -8,7 +8,8 @@ MAX_HORIZON_YEARS = 5
 MIN_INACTIVITY_DAYS = 1
 MAX_INACTIVITY_DAYS = 365
 INACTIVITY_GRACE = timedelta(days=7)
-DELETION_PURGE_DELAY = timedelta(days=30)
+# One day under the 30-day limit so the periodic purge still meets the deadline.
+DELETION_PURGE_DELAY = timedelta(days=29)
 IDEMPOTENCY_TTL = timedelta(hours=24)
 DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 100

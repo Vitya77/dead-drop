@@ -20,6 +20,7 @@ from capsules.models import (
     ReleaseCondition,
     ReleaseEvent,
 )
+from audit.services import RecoveryKind, record_audit, record_recovery
 from identity.models import Account, AccountStatus
 from notifications.models import NotificationKind
 from notifications.services import create_notice, suppress_capsule_notices
@@ -247,6 +248,8 @@ def _commit_release(capsule: Capsule, activation: Activation, now: datetime) -> 
     )
     for grant in capsule.recipients.filter(status=GrantStatus.INVITED):
         create_notice(event.id, NotificationKind.CAPSULE_RELEASED, grant.canonical_email, capsule.id, activation.id)
+    record_audit("RELEASE", None, capsule.id)
+    record_recovery(RecoveryKind.RELEASE_COMMITTED, capsule=capsule.id, activation=activation.id, event=event.id)
 
     return event
 

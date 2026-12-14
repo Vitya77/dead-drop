@@ -6,14 +6,17 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.models import AuditEvent
 from capsules import representation, services
 from capsules.idempotency import Result, fingerprint, run_idempotent
 from capsules.models import Capsule, CapsuleState
 from capsules.serializers import CapsuleWriteSerializer
 from core.errors import ApiError
 from core.pagination import paginate
+from core.timeutils import iso
 from identity.models import Account
 from identity.permissions import verified_account
+from notifications.models import Channel, Notification
 
 
 class MergePatchParser(JSONParser):
@@ -202,3 +205,29 @@ class PauseView(APIView):
         capsule = services.pause(owner, parse_capsule_id(capsule_id))
 
         return to_response(capsule_result(200, capsule))
+
+
+class HistoryView(APIView):
+    """Metadata history and email status of an owned capsule."""
+
+    def get(self, request: Request, capsule_id: str) -> Response:
+        """List capsule events and the separate delivery status of its emails.
+
+        :param request: The incoming request.
+        :param capsule_id: The capsule id from the path.
+        :returns: Events newest first and email statuses; no message text.
+        """
+        owner = verified_account(request)
+        capsule = services.get_owned(owner, parse_capsule_id(capsule_id))
+        events = AuditEvent.objects.filter(object_ref=capsule.id).order_by("-occurred_at")[:100]
+        emails = Notification.objects.filter(capsule_id=capsule.id, channel=Channel.EMAIL).order_by("-created_at")[:100]
+
+        return Response(
+            {
+                "events": [{"type": e.event_type, "at": iso(e.occurred_at), "outcome": e.outcome} for e in events],
+                "emails": [
+                    {"kind": n.kind, "recipient": n.recipient_email, "status": n.status, "retryCycle": n.retry_cycle}
+                    for n in emails
+                ],
+            }
+        )

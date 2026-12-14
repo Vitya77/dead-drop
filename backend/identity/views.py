@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 from core import ratelimit
 from core.emails import canonicalize_email
 from core.errors import ApiError
-from identity import services
+from identity import deletion, services
 from identity.browser import check_csrf, check_origin, clear_session_cookies, client_ip, set_session_cookies
 from identity.constants import (
     ACCESS_TOKEN_TTL,
@@ -19,13 +19,14 @@ from identity.constants import (
     REFRESH_COOKIE,
 )
 from identity.models import Account
-from identity.permissions import current_account
+from identity.permissions import current_account, verified_account
 from identity.serializers import (
     EmailSerializer,
     LoginSerializer,
     RegisterSerializer,
     ResetConfirmSerializer,
     TokenSerializer,
+    PasswordSerializer,
 )
 
 
@@ -281,3 +282,17 @@ class MeView(APIView):
                 "lastCheckInAt": account.last_check_in_at,
             }
         )
+
+    def delete(self, request: Request) -> Response:
+        """Delete the caller's account after re-entering the password.
+
+        :param request: The incoming request.
+        :returns: 204; all sessions are revoked.
+        """
+        account = verified_account(request)
+        ratelimit.hit("delete-account", str(account.id), PUBLIC_ENDPOINT_LIMIT // 2, PUBLIC_ENDPOINT_WINDOW_SECONDS)
+        body = PasswordSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        deletion.delete_account(account, body.validated_data["password"])
+
+        return Response(status=204)

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from django.http import HttpRequest, HttpResponse
 
 from core.constants import TRACE_ID_HEADER
+from core.context import trace_id_var
 
 
 class TraceIdMiddleware:
@@ -23,6 +24,7 @@ class TraceIdMiddleware:
         :returns: The downstream response with the trace id header.
         """
         request.trace_id = uuid.uuid4().hex
+        trace_id_var.set(request.trace_id)
         response = self.get_response(request)
         response[TRACE_ID_HEADER] = request.trace_id
 

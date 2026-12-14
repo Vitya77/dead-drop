@@ -5,6 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from capsules.models import Capsule, CapsuleState, GrantStatus, RecipientGrant
+from audit.services import RecoveryKind, record_recovery
 from core.errors import ApiError
 from core.timeutils import iso
 from identity.models import Account
@@ -109,3 +110,4 @@ def leave(account: Account, capsule_id: uuid.UUID, status: str) -> None:
     grant.removed_at = timezone.now()
     grant.save(update_fields=["status", "removed_at"])
     suppress_recipient_notices(capsule_id, account.canonical_email)
+    record_recovery(RecoveryKind.ACCESS_REMOVED, capsule=capsule_id, participant=grant.id)

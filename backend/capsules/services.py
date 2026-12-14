@@ -19,6 +19,7 @@ from capsules.models import (
     RecipientGrant,
     ReleaseCondition,
 )
+from audit.services import RecoveryKind, record_audit, record_recovery
 from core.emails import canonicalize_email
 from core.errors import ApiError
 from identity.models import Account
@@ -195,7 +196,7 @@ def _apply_changes(capsule: Capsule, data: dict[str, Any]) -> None:
         _apply_policy(capsule, data["policy"])
 
 
-def _invalidate_activation(capsule: Capsule) -> None:
+def invalidate_activation(capsule: Capsule) -> None:
     """End the capsule's live activation, dropping its approvals and obsolete notices.
 
     :param capsule: The locked capsule.
@@ -245,7 +246,7 @@ def update_capsule(owner: Account, capsule_id: uuid.UUID, data: dict[str, Any], 
         return capsule
 
     if capsule.state == CapsuleState.ACTIVE:
-        _invalidate_activation(capsule)
+        invalidate_activation(capsule)
         capsule.state = CapsuleState.PAUSED
     _apply_changes(capsule, data)
     capsule.version += 1
@@ -307,6 +308,7 @@ def activate(owner: Account, capsule_id: uuid.UUID, if_match: str | None) -> Cap
     capsule.version += 1
     capsule.save()
     _notify_participants(capsule, activation)
+    record_audit("ACTIVATION", owner.id, capsule.id)
 
     return capsule
 
@@ -326,7 +328,7 @@ def pause(owner: Account, capsule_id: uuid.UUID) -> Capsule:
     if capsule.state != CapsuleState.ACTIVE:
         raise ApiError("CAPSULE_NOT_ACTIVE")
 
-    _invalidate_activation(capsule)
+    invalidate_activation(capsule)
     capsule.state = CapsuleState.PAUSED
     capsule.version += 1
     capsule.save()
@@ -348,10 +350,16 @@ def delete(owner: Account, capsule_id: uuid.UUID) -> None:
     capsule = Capsule.objects.select_for_update().filter(pk=capsule_id, owner=owner).first()
     if capsule is None:
         raise ApiError("RESOURCE_NOT_FOUND")
-    if capsule.state == CapsuleState.DELETED:
-        return
+    if capsule.state != CapsuleState.DELETED:
+        mark_deleted(capsule)
 
-    _invalidate_activation(capsule)
+
+def mark_deleted(capsule: Capsule) -> None:
+    """Delete a locked capsule: end access, cancel work and schedule the content purge.
+
+    :param capsule: The locked, not yet deleted capsule.
+    """
+    invalidate_activation(capsule)
     now: datetime = timezone.now()
     capsule.state = CapsuleState.DELETED
     capsule.deleted_at = now
@@ -360,3 +368,5 @@ def delete(owner: Account, capsule_id: uuid.UUID) -> None:
     capsule.save()
     suppress_capsule_notices(capsule.id)
     IdempotencyRecord.objects.filter(resource_ref=capsule.id).delete()
+    record_audit("CAPSULE_DELETED", capsule.owner_id, capsule.id)
+    record_recovery(RecoveryKind.CAPSULE_DELETED, account=capsule.owner_id, capsule=capsule.id)

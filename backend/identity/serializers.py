@@ -56,3 +56,9 @@ class ResetConfirmSerializer(TokenSerializer):
     """Body of the password-reset confirmation."""
 
     password = serializers.CharField(max_length=PASSWORD_MAX_LENGTH, trim_whitespace=False)
+
+
+class PasswordSerializer(StrictSerializer):
+    """Body carrying the current password for sensitive actions."""
+
+    password = serializers.CharField(max_length=PASSWORD_MAX_LENGTH, trim_whitespace=False)

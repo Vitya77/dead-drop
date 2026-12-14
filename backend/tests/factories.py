@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from identity.models import Account, AccountStatus
@@ -17,7 +18,8 @@ def make_account(
     :param is_admin: Whether the account is an administrator.
     :returns: The saved account.
     """
-    account = Account(canonical_email=email, status=status, is_admin=is_admin)
+    verified_at = timezone.now() if status != AccountStatus.UNVERIFIED else None
+    account = Account(canonical_email=email, status=status, is_admin=is_admin, verified_at=verified_at)
     account.set_password(password)
     account.save()
 

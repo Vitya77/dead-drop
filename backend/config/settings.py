@@ -14,6 +14,8 @@ INSTALLED_APPS = [
     "identity",
     "notifications",
     "capsules",
+    "audit",
+    "administration",
 ]
 
 MIDDLEWARE = [
@@ -74,6 +76,7 @@ EMAIL_TIMEOUT = 10
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Dead Drop <no-reply@deaddrop.example>")
 
 CELERY_BEAT_SCHEDULE = {
+    "run-retention": {"task": "administration.run_retention", "schedule": 30.0},
     "relay-outbox": {"task": "notifications.relay_outbox", "schedule": 30.0},
     "evaluate-due-capsules": {"task": "capsules.evaluate_due_capsules", "schedule": 30.0},
 }
