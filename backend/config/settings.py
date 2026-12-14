@@ -55,6 +55,7 @@ ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "http://localhost:3000,http:
 FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "http://localhost:3000")
 MAINTENANCE_MODE = os.environ.get("MAINTENANCE_MODE", "0") == "1"
 OPS_TOKEN = os.environ.get("OPS_TOKEN", "")
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "0") == "1"
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") == "1"
 
 REST_FRAMEWORK = {
@@ -62,6 +63,7 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["identity.authentication.AccessTokenAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": [],
     "DEFAULT_THROTTLE_CLASSES": ["core.throttle.ClientRateThrottle"],
+    "NUM_PROXIES": 1 if os.environ.get("TRUST_PROXY", "0") == "1" else 0,
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "UNAUTHENTICATED_USER": None,

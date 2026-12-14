@@ -1,0 +1,8 @@
+{$DOMAIN} {
+	encode gzip
+
+	@api path /api/*
+	header @api Cache-Control "no-store"
+
+	reverse_proxy api:8000
+}

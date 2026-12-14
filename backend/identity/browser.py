@@ -13,8 +13,12 @@ def client_ip(request: HttpRequest) -> str:
     """Return the address of the calling client.
 
     :param request: The incoming request.
-    :returns: The remote address as seen by the application.
+    :returns: The remote address; behind the trusted reverse proxy, the address it appended to ``X-Forwarded-For``.
     """
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if settings.TRUST_PROXY and forwarded:
+        return forwarded.split(",")[-1].strip()
+
     return request.META.get("REMOTE_ADDR", "unknown")
 
 

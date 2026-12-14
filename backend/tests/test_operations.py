@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import pytest
 from django.core.cache import cache
+from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -11,6 +12,7 @@ from audit.reconcile import reconcile
 from capsules import engine
 from capsules.models import Capsule, GrantStatus, RecipientGrant, ReleaseCondition, ReleaseEvent
 from capsules.tasks import evaluate_due_capsules
+from identity.browser import client_ip
 from identity.models import Account, AccountStatus
 from notifications.models import Notification
 from tests.factories import authed_client, make_account
@@ -119,3 +121,13 @@ def test_reconcile_denies_release_whose_data_is_absent() -> None:
     RecoveryRecord.objects.create(kind="RELEASE_COMMITTED", capsule_ref=uuid.uuid4(), activation_ref=uuid.uuid4(), event_ref=uuid.uuid4())
 
     assert reconcile()["RELEASE_COMMITTED"] == 0
+
+
+def test_client_ip_uses_proxy_header_only_when_trusted(settings) -> None:
+    """Behind the trusted proxy the real client address is used; otherwise the header is ignored."""
+    request = RequestFactory().get("/", HTTP_X_FORWARDED_FOR="9.9.9.9, 1.2.3.4", REMOTE_ADDR="10.0.0.1")
+
+    settings.TRUST_PROXY = False
+    assert client_ip(request) == "10.0.0.1"
+    settings.TRUST_PROXY = True
+    assert client_ip(request) == "1.2.3.4"
