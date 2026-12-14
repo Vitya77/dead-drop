@@ -4,6 +4,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from core.dispatch import dispatch
 from notifications.models import Channel, Notification, NotificationKind, NotificationStatus
 
 
@@ -50,7 +51,7 @@ def _dispatch_relay() -> None:
     """Ask a worker to send due emails once the current transaction commits."""
     from notifications.tasks import relay_outbox
 
-    relay_outbox.delay()
+    dispatch(relay_outbox)
 
 
 def queue_account_email(recipient_email: str, template: str, **values: str) -> Notification:

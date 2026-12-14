@@ -156,3 +156,26 @@ def test_retry_cycle_is_fresh_and_deduplicated(monkeypatch: pytest.MonkeyPatch) 
     notification.refresh_from_db()
 
     assert notification.retry_cycle == 2 and notification.status == "PENDING"
+
+
+def test_broker_outage_does_not_fail_the_request(monkeypatch: pytest.MonkeyPatch, django_capture_on_commit_callbacks) -> None:
+    """A dead broker must not turn a committed registration into an error; the outbox row stays pending."""
+
+    def broken_delay(*args: object, **kwargs: object) -> None:
+        """Simulate an unreachable Redis.
+
+        :param args: Ignored.
+        :param kwargs: Ignored.
+        :raises ConnectionError: always.
+        """
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr("notifications.tasks.relay_outbox.delay", broken_delay)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = APIClient().post(
+            "/api/v1/auth/register", {"email": "u@example.com", "password": "correct horse battery"}, format="json"
+        )
+
+    assert response.status_code == 202
+    assert Notification.objects.get().status == "PENDING"

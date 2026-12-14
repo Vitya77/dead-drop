@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from administration import services
+from core.dispatch import dispatch
 from core.errors import ApiError
 from core.pagination import paginate
 from core.timeutils import iso
@@ -149,6 +150,6 @@ class RetryEmailView(APIView):
         admin = require_admin(request)
         started = services.retry_email(admin, parse_id(notification_id))
         if started:
-            transaction.on_commit(lambda: tasks.relay_outbox.delay())
+            transaction.on_commit(lambda: dispatch(tasks.relay_outbox))
 
         return Response({"started": started})

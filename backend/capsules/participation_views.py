@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from capsules import participation, tasks
+from core.dispatch import dispatch
 from core.errors import ApiError
 from core.timeutils import iso
 from identity.permissions import verified_account
@@ -39,7 +40,7 @@ class ApprovalView(APIView):
 
         approval = participation.approve(account, assignment_id, body.validated_data["activationId"])
         capsule_id = str(approval.activation.capsule_id)
-        transaction.on_commit(lambda: tasks.evaluate_capsule.delay(capsule_id))
+        transaction.on_commit(lambda: dispatch(tasks.evaluate_capsule, capsule_id))
 
         return Response(participation.approval_payload(approval))
 
