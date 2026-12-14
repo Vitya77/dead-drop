@@ -71,3 +71,12 @@ def token_hash(raw: str) -> str:
     :returns: Its stored hash.
     """
     return hash_secret(raw)
+
+
+def relogin(client: APIClient, email: str = "owner@example.com") -> None:
+    """Replace the client's expired access token with a fresh one.
+
+    :param client: The authenticated test client.
+    :param email: Account email.
+    """
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {login(APIClient(), email)}")

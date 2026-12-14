@@ -64,3 +64,7 @@ REST_FRAMEWORK = {
 CELERY_BROKER_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
 CELERY_TASK_ALWAYS_EAGER = os.environ.get("CELERY_EAGER", "0") == "1"
 CELERY_TASK_ACKS_LATE = True
+
+CELERY_BEAT_SCHEDULE = {
+    "evaluate-due-capsules": {"task": "capsules.evaluate_due_capsules", "schedule": 30.0},
+}

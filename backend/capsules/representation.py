@@ -1,6 +1,7 @@
 from typing import Any
 
 from capsules.models import AssignmentStatus, Capsule, ConditionType, GrantStatus
+from capsules.engine import condition_status, inactivity_timeline
 from capsules.serializers_support import CONDITION_ORDER
 from core.timeutils import iso
 
@@ -55,4 +56,17 @@ def detail(capsule: Capsule) -> dict[str, Any]:
         "activationId": str(activation.id) if activation else None,
         "activatedAt": iso(activation.activated_at) if activation else None,
         "releasedAt": iso(release.released_at) if release else None,
+        "conditionStatus": condition_status(capsule),
+        "inactivity": _timeline(capsule),
     }
+
+
+def _timeline(capsule: Capsule) -> dict[str, str | None] | None:
+    """Describe inactivity deadlines with ISO timestamps.
+
+    :param capsule: The capsule.
+    :returns: Baseline, expiry, warning and grace instants, or ``None`` when not applicable.
+    """
+    timeline = inactivity_timeline(capsule)
+
+    return {key: iso(value) for key, value in timeline.items()} if timeline else None

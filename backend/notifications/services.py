@@ -99,11 +99,14 @@ def create_notice(
     )
 
 
-def suppress_capsule_notices(capsule_id: uuid.UUID, activation_id: uuid.UUID | None = None) -> None:
+def suppress_capsule_notices(
+    capsule_id: uuid.UUID, activation_id: uuid.UUID | None = None, kinds: list[str] | None = None
+) -> None:
     """Cancel unsent and unread notices that no longer apply.
 
     :param capsule_id: Capsule whose notices become obsolete.
     :param activation_id: Restrict to one activation; ``None`` suppresses every activation.
+    :param kinds: Restrict to these notice kinds; ``None`` suppresses every kind.
     """
     obsolete = Notification.objects.filter(
         capsule_id=capsule_id,
@@ -111,5 +114,7 @@ def suppress_capsule_notices(capsule_id: uuid.UUID, activation_id: uuid.UUID | N
     )
     if activation_id is not None:
         obsolete = obsolete.filter(activation_id=activation_id)
+    if kinds is not None:
+        obsolete = obsolete.filter(kind__in=kinds)
 
     obsolete.update(status=NotificationStatus.SUPPRESSED, completed_at=timezone.now())
