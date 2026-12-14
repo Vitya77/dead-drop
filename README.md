@@ -25,8 +25,26 @@ The course MVP supports plain-text messages; file attachments remain part of the
 * [Monitoring & Alerting Model: 15 operational metrics, 10 alert rules, and 5 mitigation runbooks](docs/monitoring-alerting-model.md)
 * [Error handling design](docs/error-handling.md) and [OpenAPI specification](docs/api/openapi.yaml) ([Swagger UI](docs/api/index.html))
 * [Concurrency and distributed patterns](docs/concurrency.md)
+* [Operations: HTTPS profile, ops status, backup and restore](docs/operations.md)
 * [Security model: 3 flow DFDs, 20 threats, and mitigation plan](docs/security-model.md)
 * [Resiliency model: CID and 24 failure scenarios](docs/resiliency.md), [CID image](docs/assets/resiliency-cid.png), and [RMA workbook](outputs/dead-drop-resiliency-20261203/dead-drop-rma.xlsx)
+
+## Running the backend
+
+The Django REST API, Celery worker, Celery Beat, PostgreSQL, Redis and a local mail sink run through Docker Compose.
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+curl localhost:8080/api/v1/health
+```
+
+* API: `http://localhost:8080/api/v1` ([OpenAPI contract](docs/api/openapi.yaml)).
+* Mailpit (all outgoing email, including verification links): `http://localhost:8025`.
+* Run the tests against the Compose PostgreSQL: `docker compose run --rm api pytest`.
+* Configuration comes from the environment; every variable is listed in `.env.example`. Set `COOKIE_SECURE=1` behind HTTPS.
+
+The backend lives in `backend/` as one Django project with the modules `identity`, `capsules`, `notifications`, `audit` and `administration`, following [architecture.md](docs/architecture.md) and [data-model.md](docs/data-model.md).
 
 ## Team
 

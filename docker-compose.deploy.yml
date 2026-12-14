@@ -1,0 +1,23 @@
+services:
+  proxy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to the public host name}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - api
+
+  api:
+    ports: !reset []
+    environment:
+      TRUST_PROXY: "1"
+      COOKIE_SECURE: "1"
+      DJANGO_DEBUG: "0"
+
+volumes:
+  caddy_data:

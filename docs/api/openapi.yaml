@@ -633,6 +633,342 @@ paths:
                 notSuspended: { $ref: '#/components/examples/AccountNotSuspended' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
 
+  /auth/resend-verification:
+    post:
+      tags: [Auth]
+      operationId: resendVerification
+      summary: Request a replacement verification link
+      description: Always answers 202 to avoid account enumeration; the earlier link stops working (REQ-FUNC-002).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 254 }
+      responses:
+        '202':
+          description: If an unverified account exists, a new link is queued.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/password-reset/confirm:
+    post:
+      tags: [Auth]
+      operationId: confirmPasswordReset
+      summary: Set a new password with a recovery token
+      description: Revokes every session of the account; does not change capsules or lift a suspension (REQ-FUNC-004).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              additionalProperties: false
+              properties:
+                token: { type: string, minLength: 32, maxLength: 256 }
+                password: { type: string, maxLength: 128, writeOnly: true }
+      responses:
+        '204':
+          description: Password changed.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422':
+          description: Token is expired or used, or the password is too weak.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentAccount
+      summary: Describe the authenticated account
+      responses:
+        '200':
+          description: Account profile without credentials.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Auth]
+      operationId: deleteAccount
+      summary: Delete the authenticated account
+      description: Requires the current password. Revokes all sessions, deletes owned capsules immediately and removes the account's recipient and approver roles (REQ-FUNC-028).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password: { type: string, maxLength: 128, writeOnly: true }
+      responses:
+        '204':
+          description: Account deleted.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /capsules/{capsuleId}/history:
+    parameters:
+      - $ref: '#/components/parameters/CapsuleId'
+    get:
+      tags: [Capsules]
+      operationId: getCapsuleHistory
+      summary: Metadata history and email status of an owned capsule
+      description: Capsule events and per-email delivery status are reported separately; SMTP acceptance is never presented as inbox delivery (REQ-FUNC-030).
+      responses:
+        '200':
+          description: Events and email notices, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, emails]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      required: [type, at, outcome]
+                      properties:
+                        type: { type: string, example: ACTIVATION }
+                        at: { type: string, format: date-time }
+                        outcome: { type: string }
+                  emails:
+                    type: array
+                    items:
+                      type: object
+                      required: [kind, recipient, status, retryCycle]
+                      properties:
+                        kind: { type: string }
+                        recipient: { type: string }
+                        status: { type: string, enum: [PENDING, IN_FLIGHT, ACCEPTED, FAILED, SUPPRESSED] }
+                        retryCycle: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /received:
+    get:
+      tags: [Participation]
+      operationId: listReceivedCapsules
+      summary: List invitations and released capsules of the caller as recipient
+      description: Never contains a title or message preview (REQ-FUNC-007, REQ-FUNC-030).
+      parameters:
+        - $ref: '#/components/parameters/PageCursor'
+        - $ref: '#/components/parameters/PageLimit'
+      responses:
+        '200':
+          description: Page of invitations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReceivedCapsule' }
+                  nextCursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /received/{capsuleId}/dismiss:
+    parameters:
+      - $ref: '#/components/parameters/CapsuleId'
+    post:
+      tags: [Participation]
+      operationId: dismissInvitation
+      summary: Dismiss an invitation
+      description: Suppresses future notices and access for the caller only; repeating is safe (REQ-FUNC-023).
+      responses:
+        '204':
+          description: Invitation dismissed.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /received/{capsuleId}/remove-access:
+    parameters:
+      - $ref: '#/components/parameters/CapsuleId'
+    post:
+      tags: [Participation]
+      operationId: removeOwnAccess
+      summary: Remove the caller's own access to a capsule
+      description: Works before and after release; the owner can restore access only by an explicit recipient edit and reactivation (REQ-FUNC-023).
+      responses:
+        '204':
+          description: Access removed.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /approvals:
+    get:
+      tags: [Participation]
+      operationId: listApprovalRequests
+      summary: List current approval requests of the caller
+      description: Contains no title or message text (REQ-FUNC-007, REQ-FUNC-016).
+      responses:
+        '200':
+          description: Approval requests for current activations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [approvalId, capsuleId, ownerDisplayName, activationId, approved]
+                      properties:
+                        approvalId: { type: string, format: uuid }
+                        capsuleId: { type: string, format: uuid }
+                        ownerDisplayName: { type: string }
+                        activationId: { type: string, format: uuid }
+                        approved: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notifications/{notificationId}/read:
+    parameters:
+      - name: notificationId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Notifications]
+      operationId: markNotificationRead
+      summary: Mark an in-app notice as read
+      responses:
+        '204':
+          description: Marked as read; repeating is safe.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/accounts:
+    get:
+      tags: [Admin]
+      operationId: listAccounts
+      summary: List account metadata
+      description: Operational metadata only; no capsule content (REQ-FUNC-026).
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [UNVERIFIED, ACTIVE, SUSPENDED] }
+        - $ref: '#/components/parameters/PageCursor'
+        - $ref: '#/components/parameters/PageLimit'
+      responses:
+        '200':
+          description: Page of accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, email, status, isAdmin, createdAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        email: { type: string }
+                        displayName: { type: string }
+                        status: { type: string }
+                        isAdmin: { type: boolean }
+                        createdAt: { type: string, format: date-time }
+                  nextCursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Caller is not an administrator.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                notAdmin: { $ref: '#/components/examples/AdminRequired' }
+
+  /admin/notifications/failed:
+    get:
+      tags: [Admin]
+      operationId: listFailedEmails
+      summary: List email notices whose automatic delivery failed
+      description: Shows reason and metadata, never message text (REQ-FUNC-025, REQ-FUNC-026).
+      parameters:
+        - $ref: '#/components/parameters/PageCursor'
+        - $ref: '#/components/parameters/PageLimit'
+      responses:
+        '200':
+          description: Page of failed email notices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, kind, recipientEmail, retryCycle, attempts, failedAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        kind: { type: string }
+                        recipientEmail: { type: string }
+                        retryCycle: { type: integer }
+                        attempts: { type: integer }
+                        failedAt: { type: string, format: date-time }
+                        errorCode: { type: [string, 'null'] }
+                  nextCursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Caller is not an administrator.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                notAdmin: { $ref: '#/components/examples/AdminRequired' }
+
+  /admin/notifications/{notificationId}/retry:
+    parameters:
+      - name: notificationId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Admin]
+      operationId: retryFailedEmail
+      summary: Start a fresh bounded retry cycle for a failed email
+      description: Audited and deduplicated; `started` is false when the notice is not failed or a cycle is already in flight (REQ-FUNC-025).
+      responses:
+        '200':
+          description: Retry decision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [started]
+                properties:
+                  started: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Caller is not an administrator.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                notAdmin: { $ref: '#/components/examples/AdminRequired' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -867,6 +1203,14 @@ components:
               type: object
               description: Satisfied/pending flag per selected condition (REQ-FUNC-030).
               additionalProperties: { type: boolean }
+            inactivity:
+              type: [object, 'null']
+              description: Baseline and deadlines of an active inactivity condition (REQ-FUNC-030).
+              properties:
+                baselineAt: { type: string, format: date-time }
+                expiresAt: { type: string, format: date-time }
+                warningStartedAt: { type: [string, 'null'], format: date-time }
+                graceEndsAt: { type: [string, 'null'], format: date-time }
     Approval:
       type: object
       required: [approvalId, activationId, approvedAt]
@@ -874,6 +1218,25 @@ components:
         approvalId: { type: string, format: uuid }
         activationId: { type: string, format: uuid }
         approvedAt: { type: string, format: date-time }
+    Account:
+      type: object
+      required: [id, email, status, isAdmin]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        displayName: { type: string }
+        status: { type: string, enum: [UNVERIFIED, ACTIVE, SUSPENDED] }
+        isAdmin: { type: boolean }
+        lastCheckInAt: { type: [string, 'null'], format: date-time }
+    ReceivedCapsule:
+      type: object
+      required: [capsuleId, ownerDisplayName, status, invitedAt]
+      properties:
+        capsuleId: { type: string, format: uuid }
+        ownerDisplayName: { type: string }
+        status: { type: string, enum: [LOCKED, AVAILABLE, ACCESS_REMOVED] }
+        invitedAt: { type: string, format: date-time }
+        releasedAt: { type: [string, 'null'], format: date-time }
     ReleasedContent:
       type: object
       required: [capsuleId, title, message, releasedAt]
