@@ -118,3 +118,16 @@ def suppress_capsule_notices(
         obsolete = obsolete.filter(kind__in=kinds)
 
     obsolete.update(status=NotificationStatus.SUPPRESSED, completed_at=timezone.now())
+
+
+def suppress_recipient_notices(capsule_id: uuid.UUID, recipient_email: str) -> None:
+    """Cancel unsent and unread notices of one recipient on one capsule.
+
+    :param capsule_id: The capsule the recipient left.
+    :param recipient_email: Canonical address of the recipient.
+    """
+    Notification.objects.filter(
+        capsule_id=capsule_id,
+        recipient_email=recipient_email,
+        status__in=[NotificationStatus.PENDING, NotificationStatus.AVAILABLE],
+    ).update(status=NotificationStatus.SUPPRESSED, completed_at=timezone.now())
