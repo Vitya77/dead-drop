@@ -4,7 +4,6 @@ from typing import Any
 from django.http import Http404
 from rest_framework import exceptions
 from rest_framework.response import Response
-from rest_framework.views import exception_handler as drf_exception_handler
 
 from core.constants import ERROR_CATALOG, ERROR_TYPE_BASE, PROBLEM_CONTENT_TYPE
 
@@ -116,6 +115,8 @@ def problem_exception_handler(exc: Exception, context: dict[str, Any]) -> Respon
     :param context: DRF context containing the request.
     :returns: A problem response, or ``None`` to let Django produce a 500.
     """
+    from rest_framework.views import exception_handler as drf_exception_handler
+
     request = context["request"]
     trace_id = getattr(request, "trace_id", "")
 

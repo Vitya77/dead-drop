@@ -1,0 +1,20 @@
+from datetime import timedelta
+
+ACCESS_TOKEN_TTL = timedelta(minutes=15)
+SESSION_MAX_AGE = timedelta(days=7)
+VERIFY_TOKEN_TTL = timedelta(hours=24)
+RESET_TOKEN_TTL = timedelta(hours=1)
+
+PASSWORD_MIN_LENGTH = 12
+PASSWORD_MAX_LENGTH = 128
+
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_IP_FAILURE_LIMIT = 30
+LOGIN_WINDOW_SECONDS = 15 * 60
+PUBLIC_ENDPOINT_LIMIT = 10
+PUBLIC_ENDPOINT_WINDOW_SECONDS = 60 * 60
+
+REFRESH_COOKIE = "refresh_token"
+CSRF_COOKIE = "csrf_token"
+CSRF_HEADER = "X-CSRF-Token"
+REFRESH_COOKIE_PATH = "/api/v1/auth"
