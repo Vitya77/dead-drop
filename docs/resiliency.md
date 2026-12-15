@@ -1,6 +1,6 @@
 # Dead Drop: Resiliency Model
 
-Baseline: 2026-12-03. This design covers the text-only course MVP public demo on Vercel, Supabase and one OCI Docker Compose backend VM: **8 logical interactions and 24 failure scenarios**. Ratings describe residual impact with planned safeguards. Frequency, affected population and recovery times are explicit design assumptions. Application fault-injection tests have not been executed.
+Baseline: 2026-12-03. Clarified on 2026-12-15 to separate errors from causes, detail diagnostic codes and summarize interaction conclusions. This design covers the text-only course MVP public demo on Vercel, Supabase and one OCI Docker Compose backend VM: **8 logical interactions and 24 failure scenarios**. Ratings describe residual impact with planned safeguards. Frequency, affected population and recovery times are explicit design assumptions. Application fault-injection tests have not been executed.
 
 ## 1. Deliverables and source baseline
 
@@ -93,13 +93,35 @@ These are SRS targets, not observed results. D-01 leaves independent availabilit
 
 ## 5. Failure model
 
-Workbook column A contains the interaction ID. Column C starts with the unique failure ID. Effects, population, detection, resolution and likelihood below use the same categorical values as the workbook.
+Workbook column A contains the interaction ID; column C starts with the unique failure ID. Columns D and E separate the **error / observed symptom** from its **cause**. Column O contains response, detection and recovery; column P details error codes and diagnostic signals. The original scoring columns F-N and their scales are retained. Effects, population, detection, resolution and likelihood below use the same categorical values as the workbook.
+
+### Error identifiers and diagnostic codes
+
+An **error** is the observable failed or uncertain interaction; its **cause** is the condition that produced it. One symptom can have several possible causes. Diagnose the cause from the indicated evidence before retrying.
+
+| Identifier / code layer | Meaning and use |
+| --- | --- |
+| I1-I8; F1.1-F8.3 | Model interaction and scenario identifiers. A failure ID locates the analysis and planned test; it is not a runtime API code. |
+| HTTP status + Problem Details `code` | The API contract defines e.g. 429 `RATE_LIMITED`, 503 `SERVICE_UNAVAILABLE`, 500 `INTERNAL_ERROR`, 412 `VERSION_MISMATCH` and 409 `IDEMPOTENCY_KEY_REUSED`. Record status, code and `traceId` when present. Gateway errors may not contain a Django problem body. |
+| PostgreSQL SQLSTATE | Five-character database diagnostics; connection/TLS failures before a server response may have none. Keep these internal rather than returning database details to a client. |
+| Redis / client exception | Broker authentication/permission diagnostics or a connection/timeout exception. They do not prove that an earlier domain transaction failed or a timed-out publish was rejected. |
+| SMTP reply / EmailAttempt diagnostic | SMTP replies classify transport outcomes. The current attempt record stores sanitized exception classes, `smtp <code>`, `recipients refused` or `LEASE_EXPIRED` depending on the path; it does not uniformly persist numeric SMTP replies. Acceptance is separate from inbox delivery. |
+| No native error code | A stopped process, duplicate successful publish, lost queue or stale eligibility can be silent. Use completed-progress age, authoritative state and the named monitoring signal. Never manufacture an HTTP code when no reply was received. |
+
+The tables describe diagnostic possibilities and the intended model response, not a universal implemented exception mapping. [API constants](../backend/core/constants.py), [exception handling](../backend/core/errors.py), [maintenance gate](../backend/core/middleware.py) and [email delivery](../backend/notifications/delivery.py) establish the current code paths. For example, an unhandled database exception currently becomes 500 `INTERNAL_ERROR`; the model's 503 `SERVICE_UNAVAILABLE` response requires an explicit mapping. Monitoring IDs refer to planned controls in the [Monitoring & Alerting Model](monitoring-alerting-model.md).
+
+Protocol meanings: [PostgreSQL SQLSTATE catalog](https://www.postgresql.org/docs/current/errcodes-appendix.html), [Redis ACL errors](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/), [SMTP reply codes, RFC 5321 §4.2.3](https://datatracker.ietf.org/doc/html/rfc5321#section-4.2.3), [Celery exceptions](https://docs.celeryq.dev/en/stable/_modules/celery/exceptions.html) and [Docker exit signals](https://docs.docker.com/reference/cli/docker/container/ls/#filter-by-exit-signal). Provider quotas and SMTP replies must be interpreted from the actual safe diagnostic; these examples do not assign a fixed Brevo quota code.
+
 
 ### I1: Browser -> API
 
-#### F1.1: HTTPS endpoint unavailable
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F1.1 | Browser cannot reach the HTTPS API endpoint. | DNS resolution, certificate validation, Vercel quota/rewrite or Caddy routing fails. | No HTTP response for DNS/TLS/connect failures. A responding gateway may return HTTP 502/503/504 without a Django problem body. HTTP 503 SERVICE_UNAVAILABLE applies only when the application emits it. |
+| F1.2 | Browser times out and the result of a mutation is unknown. | The database commit succeeds, then the network loses the API response. | No received HTTP status/code. On reconciliation: HTTP 412 VERSION_MISMATCH means stale If-Match; HTTP 409 IDEMPOTENCY_KEY_REUSED means the original key was reused with a different payload. Neither proves the original write failed. |
+| F1.3 | API requests are throttled, time out or fail under load. | Request bursts, slow handlers or exhausted API process capacity exceed available resources. | HTTP 429 RATE_LIMITED: wait for Retry-After. HTTP 503 SERVICE_UNAVAILABLE: temporary service failure when mapped by the application. Gateway 502/504 or a client timeout may have no API code. |
 
-**Failure:** DuckDNS/TLS, Vercel quota/rewrite or Caddy failure prevents browser API access across the provider boundary.
+#### F1.1: HTTPS endpoint unavailable
 
 **Response:** Show service unavailable without claiming a save or check-in succeeded. Preserve the current form in memory. Never bypass TLS or access checks.
 
@@ -119,8 +141,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F1.2: Successful mutation response lost
 
-**Failure:** The API commits a create, activation, edit or check-in, but the network drops its response. The browser cannot tell whether the operation completed.
-
 **Response:** Show an unknown outcome and reload authoritative state. Retry create/activate with the same Idempotency-Key and payload within its 24-hour window. Respect If-Match for edits; do not generate a new key automatically.
 
 **Residual effect:** Some users must reconcile a completed action. A retry must not create an extra capsule, overwrite a newer edit or reset release history.
@@ -138,8 +158,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-REL-002](srs.md#req-rel-002-durable-repeatable-background-work), [REQ-FUNC-012](srs.md#req-func-012-edit-before-release), [REQ-FUNC-019](srs.md#req-func-019-perform-account-wide-check-in).
 
 #### F1.3: API overload
-
-**Failure:** Request volume or slow handlers exhaust API capacity, producing timeouts, rate limits or unavailable responses.
 
 **Response:** Apply documented limits and surface 429/503 with Retry-After when an HTTP response is possible. Avoid immediate retry loops. Do not display success for unconfirmed writes.
 
@@ -159,9 +177,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I2: API <-> PostgreSQL
 
-#### F2.1: Database unavailable
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F2.1 | Authoritative database reads/writes cannot complete; a commit result may be unknown. | Supabase outage/pause, pooler or TLS failure, or loss of cross-provider connectivity. | SQLSTATE 08001: cannot establish connection; 08006: connection failure; 57P03: cannot connect now. TLS/connect errors may have no SQLSTATE. API design: HTTP 503 SERVICE_UNAVAILABLE; an unhandled exception currently maps to HTTP 500 INTERNAL_ERROR. |
+| F2.2 | A transaction is aborted or cannot obtain its required lock. | Concurrent commands acquire conflicting locks, or a long transaction exceeds a lock-wait deadline. | SQLSTATE 40P01: deadlock detected; 55P03: lock unavailable/lock timeout; 57014: query cancelled, including a statement timeout (confirm context). Roll back before a safe whole-operation retry. These are not HTTP 409 domain conflicts. |
+| F2.3 | Durable writes fail or new database sessions cannot be opened. | Supabase storage/connection quota is exhausted, or local PostgreSQL disk/WAL storage fills up. | SQLSTATE 53100: disk full; 53300: too many connections. A managed quota may instead produce a provider-specific diagnostic. API design: HTTP 503 SERVICE_UNAVAILABLE; unhandled errors map to HTTP 500 INTERNAL_ERROR. |
 
-**Failure:** Supabase outage/pause, pooler/TLS failure or cross-provider connectivity loss prevents authoritative reads and writes.
+#### F2.1: Database unavailable
 
 **Response:** Reject affected operations without granting access or claiming success. Return SERVICE_UNAVAILABLE when possible. Treat a lost commit acknowledgment as an uncertain outcome.
 
@@ -181,8 +203,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F2.2: Deadlock or lock timeout
 
-**Failure:** Conflicting commands or a long transaction causes PostgreSQL to abort a transaction or exceed a lock wait deadline.
-
 **Response:** Roll back the failed transaction. Retry only the whole safe operation with current eligibility checks and existing idempotency rules. Never continue using an aborted transaction.
 
 **Residual effect:** A small group of users sees delayed or failed commands. Ordered locks prevent many cooperating deadlocks but cannot eliminate every database abort.
@@ -200,8 +220,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-FUNC-012](srs.md#req-func-012-edit-before-release), [REQ-FUNC-021](srs.md#req-func-021-commit-release-atomically), [REQ-REL-002](srs.md#req-rel-002-durable-repeatable-background-work).
 
 #### F2.3: Database storage full
-
-**Failure:** Supabase storage/connection quotas, or disposable local PostgreSQL WAL/storage exhaustion, prevent durable writes.
 
 **Response:** Reject failed writes and roll back their transaction. Never acknowledge an activation, deletion or check-in before its commit. Preserve access restrictions when state is uncertain.
 
@@ -221,9 +239,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I3: API / workers -> Redis
 
-#### F3.1: Publish unavailable after commit
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F3.1 | A committed item remains pending because its wake-up cannot be published. | Redis is down or the producer-to-broker connection fails after the domain transaction commits. | Producer connection/timeout exception (for example kombu OperationalError wrapping the broker error). No HTTP failure is implied for the already committed command. Inspect PostgreSQL pending work and publication diagnostics. |
+| F3.2 | Producer cannot confirm enqueueing and may publish a duplicate task. | Redis accepts the task, then the connection loses the publish acknowledgment. | Producer TimeoutError/connection failure. There is no protocol code proving non-delivery. Repeated task/domain IDs plus the durable database record establish whether processing is duplicate. |
+| F3.3 | Broker rejects task publication. | Credential rotation/deployment supplies invalid authentication or insufficient Redis command/key permissions. | Redis authentication failure or NOPERM: command/key access denied. Retrying unchanged credentials cannot repair this. A committed domain result remains successful; repair configuration and recover durable work. |
 
-**Failure:** Redis is unavailable when an API or worker publishes a wake-up after committing domain state and pending work.
+#### F3.1: Publish unavailable after commit
 
 **Response:** Keep the committed state and pending rows. Do not roll back or report a committed domain action as uncommitted because dispatch failed. Recovery scans republish work after broker recovery.
 
@@ -243,8 +265,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F3.2: Publish acknowledgment lost
 
-**Failure:** Redis accepts a task but the producer times out before receiving confirmation and may publish the same task again.
-
 **Response:** Treat acceptance as uncertain. Permit repeated wake-ups carrying the same domain identifiers; workers re-read state and apply idempotent handlers.
 
 **Residual effect:** Duplicate tasks consume capacity but do not produce extra logical releases or notices. A small delay can remain while redundant work is discarded.
@@ -262,8 +282,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-REL-002](srs.md#req-rel-002-durable-repeatable-background-work), [REQ-FUNC-021](srs.md#req-func-021-commit-release-atomically), [REQ-FUNC-024](srs.md#req-func-024-create-email-and-in-app-notices).
 
 #### F3.3: Broker credentials or ACL rejected
-
-**Failure:** A deployment or credential rotation gives API/worker producers invalid Redis credentials or insufficient publication permissions.
 
 **Response:** Fail publication visibly while retaining durable work. Never disable broker authentication as a workaround. Preserve database-backed domain outcomes.
 
@@ -283,9 +301,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I4: Celery Beat -> Redis
 
-#### F4.1: Scheduler stopped
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F4.1 | Periodic evaluation and recovery scan requests stop. | Beat crashes, is paused or is omitted from a deployment. | No native error code is required: a stopped scheduler can be silent. Planned OM04: completed scan age >60 s or no successful scan; alert A03. Process liveness alone is insufficient. |
+| F4.2 | Overlapping periodic scans are queued. | Two Beat processes overlap during redeployment, a pause or lease expiry. | No transport error code: both publishes may succeed. Diagnose multiple scheduler instances/lease overlap and repeated scan task IDs. PostgreSQL locking and uniqueness remain the correctness boundary. |
+| F4.3 | Beat runs but periodic scan tasks do not reach workers. | Beat loses its Redis connection, authentication or publication permissions. | Broker connection/timeout exception or Redis NOPERM/authentication failure. Planned OM04 >60 s or missing completion triggers A03 even if Beat is alive. |
 
-**Failure:** Celery Beat crashes, is paused or is omitted from a deployment, so periodic scan requests stop.
+#### F4.1: Scheduler stopped
 
 **Response:** Keep pending state in PostgreSQL and expose stale scheduler progress. Do not infer that absent tasks mean capsules are ineligible.
 
@@ -305,8 +327,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F4.2: Overlapping schedulers
 
-**Failure:** A redeploy, process pause or lease failure permits two Beat instances to publish overlapping scans.
-
 **Response:** Use token-checked lease renewal where configured, but rely on idempotent workers, row locks and uniqueness constraints for correctness.
 
 **Residual effect:** Repeated scans use extra capacity and may mildly delay a small number of requests. They must not double-release capsules or create duplicate logical notices.
@@ -324,8 +344,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-REL-002](srs.md#req-rel-002-durable-repeatable-background-work), [REQ-FUNC-021](srs.md#req-func-021-commit-release-atomically), [REQ-AVAIL-001](srs.md#req-avail-001-end-to-end-availability).
 
 #### F4.3: Periodic scan publication fails
-
-**Failure:** Beat remains alive but loses its Redis connection or permission when publishing evaluation/recovery tasks.
 
 **Response:** Record failed publication and alert on stale completed work. A running Beat process alone must not count as healthy background processing.
 
@@ -345,9 +363,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I5: Redis -> workers
 
-#### F5.1: No available worker capacity
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F5.1 | Queued/background work makes no timely progress. | Workers stop consuming, or sustained arrivals exhaust worker concurrency and capacity. | No single protocol code. Diagnose worker liveness, oldest due work and queue age. Planned OM04 >60 s/no completion and OM05 overdue unreleased work feed A03; HTTP 200 from the API is not proof of worker health. |
+| F5.2 | An in-flight task does not complete or acknowledge; work may be redelivered or lost. | Worker termination, host restart or OOM occurs after task receipt. | WorkerLostError may be logged by a surviving Celery parent. SIGKILL is signal 9, commonly container exit 137; confirm OOMKilled because exit 137 alone does not prove OOM. A whole-host loss may leave no final log. |
+| F5.3 | Queued messages are missing after broker recovery. | Redis restarts without those messages being durably recoverable, or its queue data is lost. | Connection failure may occur during restart, but message loss has no guaranteed error code. Compare PostgreSQL pending work with completed progress; an empty Redis queue is not evidence that all work completed. |
 
-**Failure:** Workers stop consuming or a sustained backlog exhausts available processing capacity.
+#### F5.1: No available worker capacity
 
 **Response:** Keep work durable and report stalled progress/backlog. Do not mark a capsule released or an email accepted merely because a task is queued.
 
@@ -367,8 +389,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F5.2: Worker dies before acknowledgment
 
-**Failure:** A worker process is terminated after receiving a task and before completing or acknowledging it.
-
 **Response:** Allow redelivery where supported and let PostgreSQL recovery scans rediscover unfinished work. Do not rely on acks_late alone to cover every worker-loss mode.
 
 **Residual effect:** A small number of tasks are delayed or repeated. Logical release/notification uniqueness must hold whether the interrupted task committed or rolled back.
@@ -386,8 +406,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-REL-002](srs.md#req-rel-002-durable-repeatable-background-work), [REQ-FUNC-021](srs.md#req-func-021-commit-release-atomically), [REQ-FUNC-025](srs.md#req-func-025-retry-and-expose-email-failures).
 
 #### F5.3: Redis queue lost on restart
-
-**Failure:** Redis restarts or loses queued messages before workers consume them.
 
 **Response:** Recreate work from authoritative ACTIVE capsules, pending notifications and unfinished deletions in PostgreSQL. Redis must never contain the only release schedule.
 
@@ -407,9 +425,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I6: Workers <-> PostgreSQL
 
-#### F6.1: Eligibility changes during evaluation
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F6.1 | A candidate selected for release is no longer eligible at the locked recheck. | Check-in, edit, pause, deletion or suspension commits after the initial candidate read. | Expected worker no-op, not an HTTP error. Related API conflicts are HTTP 409 CAPSULE_NOT_ACTIVE or ACTIVATION_STALE, and HTTP 412 VERSION_MISMATCH where applicable. These codes are not emitted by worker evaluation. |
+| F6.2 | Release transaction fails; the capsule/event/notices must not partially commit. | Worker death or a database connection failure interrupts the release transaction before commit. | Connection failure may report SQLSTATE 08006; process death may emit no database error. Rollback leaves no committed release. A lost commit acknowledgment requires reconciliation of the unique ReleaseEvent before retry. |
+| F6.3 | Release is committed, but task completion or email dispatch is delayed. | Worker crashes after database commit and before acknowledgment or relay publication. | No mandatory error code. A worker-loss diagnostic may exist, but the committed ReleaseEvent and pending notices determine recovery. Reprocessing an already released capsule is a no-op, not a new release error. |
 
-**Failure:** Check-in, edit, pause, deletion or suspension commits after a worker's initial candidate read and invalidates its eligibility snapshot.
+#### F6.1: Eligibility changes during evaluation
 
 **Response:** Lock relevant accounts in UUID order, then capsule/dependent rows. Re-read membership, activation and current predicates under locks before committing. If check-in wins, another ANY predicate may still permit release.
 
@@ -429,8 +451,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F6.2: Release transaction interrupted
 
-**Failure:** A worker or database connection fails between updating capsule state and inserting the release event/logical notices, before commit.
-
 **Response:** Roll back the complete transaction. Keep capsule state, unique release event and notifications atomic. Perform SMTP I/O only outside the committed domain transaction.
 
 **Residual effect:** The affected capsule remains unreleased until safe reevaluation. There must be no readable half-release or notice for an uncommitted event.
@@ -448,8 +468,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-FUNC-021](srs.md#req-func-021-commit-release-atomically), [REQ-FUNC-024](srs.md#req-func-024-create-email-and-in-app-notices), [REQ-REL-002](srs.md#req-rel-002-durable-repeatable-background-work).
 
 #### F6.3: Release committed before worker crash
-
-**Failure:** The release transaction commits successfully, then the worker dies before completing the task or dispatching the notification relay.
 
 **Response:** Preserve the committed release and outbox rows. Repeated evaluation re-reads RELEASED and does no new release; recovery scans dispatch pending notification work.
 
@@ -469,9 +487,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I7: Workers -> SMTP
 
-#### F7.1: Temporary SMTP failure
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F7.1 | An email attempt is temporarily unsuccessful. | SMTP connection/STARTTLS fails, or the provider temporarily rejects/throttles the attempt. | SMTP 421: service unavailable; 450: temporarily unavailable mailbox; 451: processing error; 452: insufficient storage. No reply exists on connect/TLS timeout. Current EmailAttempt.error_code stores an exception class for transient failures, not necessarily the numeric SMTP reply. |
+| F7.2 | SMTP permanently rejects an email attempt. | Recipient mailbox/address or account-wide sender/activation policy is rejected. | SMTP 550: mailbox unavailable/access or policy rejection; 554: transaction failed. Current transport stores "smtp NNN" for SMTPResponseException 5xx, or "recipients refused" for SMTPRecipientsRefused. Notification becomes FAILED; stop that automatic retry cycle. |
+| F7.3 | SMTP acceptance cannot be confirmed in the durable attempt record. | Connection fails after possible SMTP acceptance, or the relay crashes before saving the result. | A received final SMTP 250 confirms acceptance only. With no final reply, acceptance is unknown. A caught timeout records its exception class with outcome FAILED; an expired in-flight claim records outcome UNKNOWN and error_code LEASE_EXPIRED. Duplicate transport remains possible. |
 
-**Failure:** Brevo STARTTLS is unreachable, throttles at its daily quota, or returns a temporary 4xx response during an attempt.
+#### F7.1: Temporary SMTP failure
 
 **Response:** Record the failed reserved attempt and schedule the next fixed slot. Allow at most five attempts: initially, then approximately 5 minutes, 30 minutes, 2 hours and 24 hours from the first attempt.
 
@@ -491,8 +513,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F7.2: Permanent SMTP rejection
 
-**Failure:** Brevo returns a permanent recipient rejection or account-wide sender/activation policy rejection; immediate retries cannot resolve it.
-
 **Response:** Mark the notification FAILED when appropriate, stop that automatic cycle and show the failure to authorized operators. Never undo release or include capsule text in diagnostic logs.
 
 **Residual effect:** A recipient or wider email-dependent cohort receives no mail. In-app status remains available, but verification/recovery and invitation workflows may be blocked.
@@ -510,8 +530,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 **Traceability:** [REQ-FUNC-024](srs.md#req-func-024-create-email-and-in-app-notices), [REQ-FUNC-025](srs.md#req-func-025-retry-and-expose-email-failures), [REQ-FUNC-030](srs.md#req-func-030-explain-current-status-and-history).
 
 #### F7.3: SMTP outcome ambiguous
-
-**Failure:** SMTP may accept a notice, but the connection times out before acceptance can be recorded in PostgreSQL.
 
 **Response:** Consume the reserved attempt, retain uncertainty and apply bounded retry/expired-claim recovery. Do not claim inbox delivery or promise exactly-once email.
 
@@ -531,9 +549,13 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 ### I8: PostgreSQL <-> off-host backup
 
-#### F8.1: Usable backup overdue
+| Failure ID | Error / observed symptom | Cause | Error codes / diagnostic signals |
+| --- | --- | --- | --- |
+| F8.1 | No usable off-host recovery point is available within the 24-hour RPO. | Backup/export, upload, credentials, capacity or retention fails or removes the last usable snapshot. | No universal backup code. Record a nonzero backup/upload exit and its safe diagnostic. Planned OM09 >24 h or unknown recovery point triggers A06. An upload success or local backup heartbeat alone does not prove off-host restorability. |
+| F8.2 | The selected backup cannot be verified, decrypted or restored. | Snapshot is corrupt/incomplete or the required protected key is unavailable. | No universal restore code. A nonzero decrypt/gzip/restore exit or failed integrity check is evidence of the failed stage. The process exit code alone cannot distinguish key loss from corruption; use sanitized stage diagnostics and a restore drill. |
+| F8.3 | Restore preflight cannot establish safe content/access/release state. | Snapshot predates protected changes, or independent recovery evidence/coverage is incomplete. | No native code proves evidence coverage. Keep the restore gate closed; API maintenance uses HTTP 503 SERVICE_UNAVAILABLE. Planned OM10 gate/coverage failure triggers A07. A successful reconciliation process exit alone cannot prove complete evidence. |
 
-**Failure:** A backup job, upload or retention failure leaves no usable off-host recovery point within 24 hours.
+#### F8.1: Usable backup overdue
 
 **Response:** Alert on recovery-point age and repair the backup path. Keep the currently healthy service available, but report RPO exposure. Do not treat a local-only copy as an off-host backup.
 
@@ -553,8 +575,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F8.2: Backup unusable or key unavailable
 
-**Failure:** A selected snapshot is corrupt, incomplete or cannot be decrypted because the required key is unavailable during restoration.
-
 **Response:** Do not reopen service using unverified state. Try another verified retained snapshot and available key; measure its recovery-point age and reconcile protected recovery records.
 
 **Residual effect:** Database-loss recovery may exceed 24 hours or lose more than 24 hours of data. If no usable snapshot/key exists, permanent content loss is possible for most users.
@@ -573,8 +593,6 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 #### F8.3: Restored snapshot conflicts with recovery evidence
 
-**Failure:** An older snapshot predates deletion, access removal or a committed release; protected evidence may be incomplete or its coverage watermark unknown.
-
 **Response:** Keep public access and evaluation disabled during reconciliation. Apply deletion/access-removal and release records idempotently. If coverage cannot be established, deny affected records rather than invent state.
 
 **Residual effect:** Affected content stays unavailable until reconciliation is safe. Planned gating prevents resurrection and repeated release, but unresolved coverage can extend the outage; previously disclosed content cannot be recalled.
@@ -591,7 +609,24 @@ Workbook column A contains the interaction ID. Column C starts with the unique f
 
 **Traceability:** [REQ-REL-001](srs.md#req-rel-001-backup-and-service-recovery), [REQ-FUNC-014](srs.md#req-func-014-delete-an-owned-capsule), [REQ-FUNC-023](srs.md#req-func-023-manage-invitation-dismissal-and-access-removal), [REQ-FUNC-028](srs.md#req-func-028-delete-an-account).
 
-## 6. Validation and future fault-injection work
+## 6. Interaction analysis conclusions
+
+The highest residual RISK is the maximum of the three scenario scores for each interaction. It is an ordinal prioritization aid, not a combined probability or a sum of correlated failures. The workbook links this summary to all three current scores and shows Unavailable if any is missing. All conclusions assume the planned safeguards; all 24 fault-injection scenarios remain untested in this model.
+
+| Interaction | Failure IDs | Highest residual RISK | Analysis conclusion | Key safeguards | Next validation |
+| --- | --- | --- | --- | --- | --- |
+| I1 | F1.1-F1.3 | 63 (high) | Endpoint outage and overload stop interactive access; a lost response leaves a write outcome unknown. | Independent authenticated public-path checks, bounded retries, authoritative reread and preserved idempotency keys. | Close D-01 and inject routing/load/response-loss faults. Prove no false success or duplicate command. |
+| I2 | F2.1-F2.3 | 84 (high) | The database is the shared authority; its outage or exhausted quota blocks both commands and dependent jobs. | Fail closed, short atomic transactions, ordered locks and safe recovery of uncertain commits. | Exercise DB outage, lock contention and quota exhaustion. Confirm rollback and measure recovery against RPO/RTO. |
+| I3 | F3.1-F3.3 | 18 (low) | A broker failure can delay committed work; an uncertain publish can duplicate wake-ups. | Keep durable pending work in PostgreSQL and make publication/processing repeatable. | Inject post-commit publish failure, lost acknowledgment and ACL rejection. Recover every pending item once logically. |
+| I4 | F4.1-F4.3 | 18 (low) | Silent or overlapping scheduling can delay scans or duplicate their requests. | Operate one Beat, monitor completed progress and enforce correctness in PostgreSQL. | Stop/overlap Beat and block publication. Verify A03 and completion of overdue scans after recovery. |
+| I5 | F5.1-F5.3 | 18 (low) | Lost capacity, worker death or queue loss delays work; broker delivery alone cannot guarantee completion. | Reconcile durable work, recover claims and keep processing idempotent. | Kill a worker, create backlog and restart Redis. Verify full traversal, no lost work and no repeated logical result. |
+| I6 | F6.1-F6.3 | 9 (low) | Concurrent state changes and crashes threaten release atomicity; low residual scores depend on the safeguards working. | Recheck eligibility under ordered locks and atomically persist capsule state, ReleaseEvent and notices. | Test both race orders and crashes before/after commit. Prove no early release, partial commit or duplicate release/notice. |
+| I7 | F7.1-F7.3 | 36 (medium) | Email may be delayed, permanently rejected or duplicated after an ambiguous send; release remains committed. | Use durable claims, five bounded attempt slots and visible FAILED status. Separate SMTP acceptance from delivery. | Inject temporary/permanent rejection and lost acceptance. Verify retry budget, in-app state and no promise of exactly-once email. |
+| I8 | F8.1-F8.3 | 84 (high) | Backup age, unusable keys/snapshots and incomplete recovery evidence threaten data recovery and safe reopening. | Verify encrypted off-host snapshots, run restore drills and reconcile protected changes behind a closed gate. | Verify an initial and recurring restore drill, measure RPO/RTO and prove deleted access is not restored. |
+
+Shared dependencies dominate the remaining risk: I1, I2 and I8 contain high-category scenarios. The single OCI backend failure boundary can interrupt I1 and I3-I8 together; Supabase loss interrupts I2 and I6, while its committed data survives VM loss. Low residual scores for I3-I6 depend on durable reconciliation and transaction safeguards that still need the listed fault-injection evidence. I7 needs separate delivery reporting and bounded retries. I8's rare but severe restore failures remain relevant even where their ordinal category is medium. These conclusions do not establish the availability, release-latency or RPO/RTO targets.
+
+## 7. Validation and future fault-injection work
 
 The Monitoring & Alerting revision adds threshold/runbook references and a planned D-01 closure path without changing I1-I8, F1.1-F8.3, ratings or the RMA workbook. Earlier workbook/CID validation records below apply to their recorded artifacts; they do not validate the new monitoring implementation or close D-01.
 
@@ -606,3 +641,9 @@ A prevented fault needs positive evidence: no early/unauthorized release, no los
 The distributed revision retains I1-I8 and all 24 failure IDs. F1.1 includes DNS, Vercel quota/rewrite and cross-provider TLS; F2.1/F2.3 include Supabase pause, pooler/network and quotas; I8 distinguishes VM rebuild from database restore. F7.2 increases Portion Affected to 2-50% for account-wide sender rejection, changing impact/risk/category from 6/12/1 to 12/24/2. Other ordinal estimates are retained without new measurements. Detection bands require full planned controls, not D-01-limited demo monitoring. The original artifact-review paragraph is historical; revision checks are recorded after regeneration.
 
 Revision artifact checks on 2026-12-03 passed: all 72 saved impact/risk/category values matched independent calculations and these Markdown ratings. Changing F7.2's population back to the original band changed risk to 12 while F1.1 stayed unchanged; the revised band was restored and saved risk 24 was verified after reimport. Original tabs, styles, formulas, tables, named ranges, six dropdown ranges, weights, merges and freeze panes were preserved. Changed narratives/notes and the updated CID were rendered and visually inspected. Native Excel/LibreOffice recalculation was not rerun for this revision; authoring-engine recalculation and saved-cache checks are artifact evidence only, not fault-injection or deployed detection evidence.
+
+### Error/cause and conclusions revision (2026-12-15)
+
+Separated observed errors and initiating causes for all 24 scenarios, documented protocol/API/attempt diagnostics and added conclusions for all eight interactions in this document and the workbook. Scoring inputs, weights, formulas and categories are retained. This revision adds artifact checks only; it adds no application fault-injection or deployment evidence.
+
+Revision artifact checks passed: 24 populated error/cause/code rows, eight matching interaction conclusions, 72 independently recomputed impact/risk/category values, and 16 saved summary values. Original scoring formulas/inputs, weights, six dropdowns, tables, named ranges, theme, merges and freeze panes were retained. Changed-input and missing-input propagation passed, with original inputs restored; saved-file reimport, formula/schema checks, 94 local links/anchors and rendered changed views were checked. Source hyperlinks were verified. The style checker reports only the original Cambria theme heading alongside Calibri body text, also present in the source template; that theme was preserved. Native Excel/LibreOffice recalculation and application fault injection were not run for this revision.
