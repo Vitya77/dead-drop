@@ -5,3 +5,12 @@ __pycache__/
 .pytest_cache/
 node_modules/
 .next/
+*.tsbuildinfo
+frontend/.env.local
+frontend/playwright-report/
+frontend/test-results/
+frontend/test-results-branded/
+frontend/test-results-keyboard/
+outputs/
+output/
+tmp/

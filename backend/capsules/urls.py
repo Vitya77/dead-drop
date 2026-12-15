@@ -7,6 +7,7 @@ urlpatterns = [
     path("me/check-in", participation_views.CheckInView.as_view()),
     path("approvals", received_views.ApprovalRequestListView.as_view()),
     path("received", received_views.ReceivedListView.as_view()),
+    path("received/<str:capsule_id>", received_views.ReceivedDetailView.as_view()),
     path("received/<str:capsule_id>/content", received_views.ReceivedContentView.as_view()),
     path("received/<str:capsule_id>/dismiss", received_views.DismissView.as_view()),
     path("received/<str:capsule_id>/remove-access", received_views.RemoveAccessView.as_view()),

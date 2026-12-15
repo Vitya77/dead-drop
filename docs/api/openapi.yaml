@@ -782,6 +782,29 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /received/{capsuleId}:
+    parameters:
+      - $ref: '#/components/parameters/CapsuleId'
+    get:
+      tags: [Participation]
+      operationId: getReceivedCapsule
+      summary: Get invitation metadata for an authenticated recipient deep link
+      description: Uses the same visibility rules as the received list. Returns no title or message; removed grants remain visible as ACCESS_REMOVED. Paused, draft, deleted and unrelated capsules return 404.
+      responses:
+        '200':
+          description: Recipient summary; never cached.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReceivedCapsule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Account is unverified or suspended.
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /received/{capsuleId}/dismiss:
     parameters:
       - $ref: '#/components/parameters/CapsuleId'
@@ -829,13 +852,15 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [approvalId, capsuleId, ownerDisplayName, activationId, approved]
+                      required: [approvalId, capsuleId, ownerDisplayName, activationId, approved, policy, approverCount]
                       properties:
                         approvalId: { type: string, format: uuid }
                         capsuleId: { type: string, format: uuid }
                         ownerDisplayName: { type: string }
                         activationId: { type: string, format: uuid }
                         approved: { type: boolean }
+                        policy: { $ref: '#/components/schemas/ReleasePolicy' }
+                        approverCount: { type: integer, minimum: 1, maximum: 10, description: Number of designated approvers; approval requires all of them. Does not reveal their identities. }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /notifications/{notificationId}/read:
@@ -1144,23 +1169,24 @@ components:
       enum: [DATE, APPROVAL, INACTIVITY]
     ReleasePolicy:
       type: object
+      description: Drafts may have no conditions and nullable parameters. Activation requires complete selected conditions and validates their bounds.
       additionalProperties: false
       properties:
         operator:
-          type: string
-          enum: [ALL, ANY]
+          type: [string, 'null']
+          enum: [ALL, ANY, null]
         conditions:
           type: array
-          minItems: 1
+          minItems: 0
           maxItems: 3
           uniqueItems: true
           items: { $ref: '#/components/schemas/ConditionType' }
         releaseAt:
-          type: string
+          type: [string, 'null']
           format: date-time
           description: Required for DATE; must be in the future and within five years; explicit offset required.
         inactivityDays:
-          type: integer
+          type: [integer, 'null']
           minimum: 1
           maximum: 365
           description: Required for INACTIVITY; a seven-day grace period follows the warning.

@@ -54,6 +54,8 @@ def test_recipient_cannot_read_before_release_and_sees_no_preview() -> None:
 
     assert locked.status_code == 403 and locked.json()["code"] == "CAPSULE_LOCKED"
     assert SECRET not in locked.content.decode() and "Secret title" not in listing.content.decode()
+    assert listing["Cache-Control"] == "private, no-store"
+    assert locked["Cache-Control"] == "private, no-store"
     assert listing.json()["items"][0]["status"] == "LOCKED"
 
 
@@ -174,6 +176,9 @@ def test_approval_request_list_hides_content() -> None:
 
     assert SECRET not in response.content.decode() and "Secret title" not in response.content.decode()
     assert item["approved"] is False
+    assert item["approverCount"] == 1
+    assert item["policy"]["conditions"] == ["APPROVAL"]
+    assert "approvers" not in item and "recipients" not in item
     assert approver.get("/api/v1/approvals").json()["items"][0]["approved"] is True
     assert ApproverAssignment.objects.count() == 1
 
@@ -194,3 +199,66 @@ def test_notifications_are_visible_only_to_the_matching_verified_account() -> No
     assert friend.get("/api/v1/notifications?unread=false").json()["items"][0]["read"] is True
     assert stranger.get("/api/v1/notifications").json()["items"] == []
     assert stranger.post(f"/api/v1/notifications/{notice_id}/read").status_code == 404
+
+
+def test_received_deep_link_metadata_enforces_visibility_and_never_exposes_content() -> None:
+    """Deep links share the list grant/state boundary, including after access removal."""
+    owner = authed_client()
+    friend = authed_client("friend@example.com")
+    stranger = authed_client("stranger@example.com")
+    draft = create(owner, full_body(message=SECRET, title="Secret title"))
+    url = f"/api/v1/received/{draft['id']}"
+    assert friend.get(url).status_code == 404
+    capsule = activate(owner, draft).json()
+    response = friend.get(url)
+    assert response.status_code == 200
+    assert response.json() == friend.get("/api/v1/received").json()["items"][0]
+    assert response["Cache-Control"] == "no-store"
+    assert SECRET not in response.content.decode() and "Secret title" not in response.content.decode()
+    assert response.json()["status"] == "LOCKED"
+    assert stranger.get(url).status_code == 404
+    assert APIClient().get(url).status_code == 401
+    assert friend.get("/api/v1/received/not-a-uuid").status_code == 400
+    assert friend.get(f"/api/v1/received/{uuid.uuid4()}").status_code == 404
+    owner.post(f"/api/v1/capsules/{capsule['id']}/pause")
+    assert friend.get(url).status_code == 404
+    current = owner.get(f"/api/v1/capsules/{capsule['id']}").json()
+    capsule = activate(owner, current).json()
+    release(capsule)
+    assert friend.get(url).json()["status"] == "AVAILABLE"
+    friend.post(f"/api/v1/received/{capsule['id']}/remove-access")
+    assert friend.get(url).json()["status"] == "ACCESS_REMOVED"
+    owner.delete(f"/api/v1/capsules/{capsule['id']}")
+    assert friend.get(url).status_code == 404
+
+
+def test_received_metadata_requires_verified_active_identity() -> None:
+    """Neither an unverified invitee nor a suspended account gains metadata access."""
+    owner = authed_client()
+    unverified = authed_client("friend@example.com", status=AccountStatus.UNVERIFIED)
+    capsule = activate(owner, create(owner)).json()
+    url = f"/api/v1/received/{capsule['id']}"
+    assert unverified.get(url).json()["code"] == "EMAIL_NOT_VERIFIED"
+    from identity.models import Account
+
+    Account.objects.filter(canonical_email="friend@example.com").update(status=AccountStatus.SUSPENDED)
+    assert unverified.get(url).status_code == 401
+
+
+def test_approval_policy_summary_omits_other_people_and_stale_activations() -> None:
+    owner = authed_client()
+    approver = authed_client("approver@example.com")
+    stranger = authed_client("stranger@example.com")
+    policy = {"operator": "ALL", "conditions": ["APPROVAL", "INACTIVITY"], "inactivityDays": 30}
+    capsule = activate(owner, create(owner, full_body(message=SECRET, title="Secret title", policy=policy, approvers=["approver@example.com", "private@example.com"]))).json()
+    response = approver.get("/api/v1/approvals")
+    item = response.json()["items"][0]
+    assert item["policy"]["inactivityDays"] == 30 and item["policy"]["operator"] == "ALL"
+    assert item["approverCount"] == 2
+    assert "private@example.com" not in response.content.decode()
+    assert SECRET not in response.content.decode() and "Secret title" not in response.content.decode()
+    assert stranger.get("/api/v1/approvals").json()["items"] == []
+    assert APIClient().get("/api/v1/approvals").status_code == 401
+    owner.post(f"/api/v1/capsules/{capsule['id']}/pause")
+    assert approver.get("/api/v1/approvals").json()["items"] == []
+    assert approver.post(f"/api/v1/approvals/{item['approvalId']}", {"activationId": item["activationId"]}, format="json").status_code == 409

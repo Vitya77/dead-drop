@@ -15,7 +15,7 @@ def summary(capsule: Capsule) -> dict[str, Any]:
     return {"id": str(capsule.id), "title": capsule.title, "state": capsule.state, "updatedAt": iso(capsule.updated_at)}
 
 
-def _policy(capsule: Capsule) -> dict[str, Any]:
+def policy(capsule: Capsule) -> dict[str, Any]:
     """Describe the capsule's stored release policy.
 
     :param capsule: The capsule.
@@ -51,7 +51,7 @@ def detail(capsule: Capsule) -> dict[str, Any]:
         "approvers": list(
             capsule.approvers.filter(status=AssignmentStatus.DESIGNATED).order_by("id").values_list("canonical_email", flat=True)
         ),
-        "policy": _policy(capsule),
+        "policy": policy(capsule),
         "version": capsule.version,
         "activationId": str(activation.id) if activation else None,
         "activatedAt": iso(activation.activated_at) if activation else None,

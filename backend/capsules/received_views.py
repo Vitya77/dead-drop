@@ -4,9 +4,10 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from capsules import received
+from capsules import received, representation
 from capsules.models import ApproverAssignment, AssignmentStatus, CapsuleState, GrantStatus
 from capsules.views import parse_capsule_id
+from core.errors import ApiError
 from core.pagination import paginate
 from identity.permissions import verified_account
 
@@ -40,6 +41,19 @@ class ReceivedContentView(APIView):
         content = received.read_content(account, parse_capsule_id(capsule_id))
 
         return Response(content, headers={"Cache-Control": "no-store"})
+
+
+class ReceivedDetailView(APIView):
+    """Recipient metadata for an invitation deep link; never includes content."""
+
+    def get(self, request: Request, capsule_id: str) -> Response:
+        """Return an invitation summary only to its verified recipient."""
+        account = verified_account(request)
+        grant = received.grants_for(account).filter(capsule_id=parse_capsule_id(capsule_id)).first()
+        if grant is None:
+            raise ApiError("RESOURCE_NOT_FOUND")
+
+        return Response(received.received_item(grant), headers={"Cache-Control": "no-store"})
 
 
 class DismissView(APIView):
@@ -102,6 +116,8 @@ class ApprovalRequestListView(APIView):
                     "ownerDisplayName": received.owner_name(assignment.capsule),
                     "activationId": str(activation.id),
                     "approved": activation.approvals.filter(assignment=assignment).exists(),
+                    "policy": representation.policy(assignment.capsule),
+                    "approverCount": assignment.capsule.approvers.filter(status=AssignmentStatus.DESIGNATED).count(),
                 }
             )
 

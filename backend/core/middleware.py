@@ -28,6 +28,8 @@ class TraceIdMiddleware:
         trace_id_var.set(request.trace_id)
         response = self.get_response(request)
         response[TRACE_ID_HEADER] = request.trace_id
+        if request.path.startswith("/api/v1/"):
+            response.setdefault("Cache-Control", "private, no-store")
 
         return response
 

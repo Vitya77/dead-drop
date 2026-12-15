@@ -46,6 +46,14 @@ curl localhost:8080/api/v1/health
 
 The backend lives in `backend/` as one Django project with the modules `identity`, `capsules`, `notifications`, `audit` and `administration`, following [architecture.md](docs/architecture.md) and [data-model.md](docs/data-model.md).
 
+## Running the frontend
+
+The responsive Next.js application lives in [`frontend/`](frontend/README.md). The complete local stack runs with `docker compose up -d --build`; open `http://localhost:3000`. Backend and Mailpit remain on ports 8080 and 8025.
+
+For frontend development with the backend in Docker, run `docker compose up -d --build api worker beat mailpit`, then use Node 24.12.0 and run `corepack pnpm install --frozen-lockfile` followed by `corepack pnpm dev` inside `frontend/`. Browser requests use the frontend's same-origin `/api/v1/*` rewrite.
+
+See the [frontend guide](frontend/README.md) for screens, verification commands, synthetic test accounts, and Vercel configuration.
+
 ## Team
 
 Developed as a team project for the **Object-Oriented Analysis and Software Design** course.
